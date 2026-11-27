@@ -1,0 +1,17 @@
+{
+  "name": "agency_manager",
+  "version": "1.0.0",
+  "description": "This app helps in managing the pharmaceutical products wholesaler business. It helps in managing stock, generating bills, generating order book, viewing consumption report.",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "author": "Om Raja",
+  "license": "ISC",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "mongoose": "^9.13.1"
+  }
+}

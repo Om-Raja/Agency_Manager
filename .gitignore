@@ -1,0 +1,44 @@
+# Dependencies (excludes node_modules in both frontend and backend)
+node_modules/
+.pnp
+.pnp.js
+
+# Environment variables & secrets (CRITICAL: prevents leaking API keys & MongoDB URIs)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Production builds (React, Vite, Next.js, TypeScript)
+dist/
+build/
+.next/
+out/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Testing & coverage
+coverage/
+.nyc_output/
+
+# Cache & temporary files
+.cache/
+.parcel-cache/
+.eslintcache
+.stylelintcache
+*.tsbuildinfo
+
+# Operating System & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
