@@ -41,6 +41,7 @@ async function voidBill(id, agencyId, reason, session) {
     await StockMovement.create([{ agencyId, productId: item.productId, batchId: item.batchId, kind: "void_reversal", quantity: item.quantity, unitCostPaise: item.unitCostPaise, sourceType: "bill_void", sourceId: bill._id, notes: reason }], { session });
   }
   if (bill.customerId && bill.paidPaise > 0) await Payment.create([{ agencyId, customerId: bill.customerId, billId: bill._id, kind: "refund", amountPaise: bill.paidPaise, method: "other", reference: "Bill void" }], { session });
+  await Consumption.deleteMany({ agencyId, sourceType: "bill", sourceId: bill._id }).session(session);
   bill.status = "void"; bill.balancePaise = 0; await bill.save({ session }); return bill;
 }
 
@@ -91,7 +92,10 @@ router.get("/products", async (req, res) => {
   const ids = result.data.map(x => x._id);
   const stocks = await Batch.aggregate([{ $match: { agencyId: agency(req), productId: { $in: ids }, expiryDate: { $gt: new Date() } } }, { $group: { _id: "$productId", available: { $sum: "$quantityOnHand" } } }]);
   const byId = new Map(stocks.map(x => [String(x._id), x.available]));
-  result.data = result.data.map(p => ({ ...p, availableQuantity: byId.get(String(p._id)) || 0, lowStock: (byId.get(String(p._id)) || 0) <= p.reorderLevel }));
+  const pricing = await Batch.aggregate([{ $match: { agencyId: agency(req), productId: { $in: ids }, expiryDate: { $gt: new Date() }, quantityOnHand: { $gt: 0 } } }, { $sort: { expiryDate: 1 } }, { $group: { _id: "$productId", mrpPaise: { $first: "$mrpPaise" }, sellPricePaise: { $first: "$sellPricePaise" } } }]); const prices = new Map(pricing.map(x => [String(x._id), x]));
+  const eligibleBatches = await Batch.find({ agencyId: agency(req), productId: { $in: ids }, expiryDate: { $gt: new Date() }, quantityOnHand: { $gt: 0 } }).sort({ expiryDate: 1 }).select("productId batchNumber expiryDate quantityOnHand mrpPaise sellPricePaise").lean(); const batchesByProduct = new Map(); for (const b of eligibleBatches) { const key = String(b.productId); batchesByProduct.set(key, [...(batchesByProduct.get(key) || []), b]); }
+  const stockBatches = await Batch.find({ agencyId: agency(req), productId: { $in: ids }, quantityOnHand: { $gt: 0 } }).sort({ expiryDate: 1 }).select("productId batchNumber expiryDate quantityOnHand mrpPaise sellPricePaise").lean(); const stockByProduct = new Map(); for (const b of stockBatches) { const key = String(b.productId); stockByProduct.set(key, [...(stockByProduct.get(key) || []), b]); }
+  result.data = result.data.map(p => ({ ...p, ...(prices.get(String(p._id)) || {}), eligibleBatches: batchesByProduct.get(String(p._id)) || [], stockBatches: stockByProduct.get(String(p._id)) || [], availableQuantity: byId.get(String(p._id)) || 0, lowStock: (byId.get(String(p._id)) || 0) <= p.reorderLevel }));
   res.json(result);
 });
 router.get("/products/:id", async (req, res) => {
@@ -102,11 +106,11 @@ router.get("/products/:id", async (req, res) => {
   res.json({ data: { ...product, batches, availableQuantity: batches.filter(b => b.expiryDate > new Date()).reduce((n, b) => n + b.quantityOnHand, 0) } });
 });
 router.patch("/products/:id", async (req, res) => {
-  const allowed = ["name", "composition", "type", "size", "barcode", "reorderLevel"];
+  const allowed = ["name", "composition", "type", "size", "stripSize", "barcode", "reorderLevel", "isActive"];
   const update = Object.fromEntries(allowed.filter(k => req.body[k] !== undefined).map(k => [k, req.body[k]]));
   if (update.name !== undefined) { update.name = cleanText(update.name); update.searchName = update.name.toLowerCase(); }
   if (update.reorderLevel !== undefined && (!Number.isInteger(Number(update.reorderLevel)) || Number(update.reorderLevel) < 0)) throw fail(400, "INVALID_REORDER_LEVEL", "Reorder level must be a non-negative whole number.");
-  const data = await Product.findOneAndUpdate({ _id: req.params.id, agencyId: agency(req), isActive: true }, { $set: update }, { new: true, runValidators: true });
+  const data = await Product.findOneAndUpdate({ _id: req.params.id, agencyId: agency(req) }, { $set: update }, { new: true, runValidators: true });
   if (!data) throw fail(404, "NOT_FOUND", "Product was not found."); res.json({ data });
 });
 router.post("/products/bulk-archive", async (req, res) => {
@@ -114,6 +118,7 @@ router.post("/products/bulk-archive", async (req, res) => {
   if (!Array.isArray(ids) || !ids.length || ids.some(id => !validObjectId(id))) throw fail(400, "INVALID_IDS", "Provide product ids.");
   const result = await Product.updateMany({ _id: { $in: ids }, agencyId: agency(req) }, { $set: { isActive: false } }); res.json({ data: { archived: result.modifiedCount } });
 });
+router.delete("/products/:id", async (req, res) => { const product = await Product.findOne({ _id: req.params.id, agencyId: agency(req) }); if (!product) throw fail(404, "NOT_FOUND", "Product was not found."); if (product.isActive) throw fail(409, "PRODUCT_ACTIVE", "Deactivate the product before deleting it."); await Product.deleteOne({ _id: product._id, agencyId: agency(req) }); res.status(204).end(); });
 router.get("/catalog/suggestions", async (req, res) => {
   const q = cleanText(req.query.q); if (!q) return res.json({ data: [] });
   const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -122,7 +127,7 @@ router.get("/catalog/suggestions", async (req, res) => {
 router.get("/products/:id/batches", async (req, res) => { const data = await Batch.find({ agencyId: agency(req), productId: req.params.id }).sort({ expiryDate: 1 }).lean(); res.json({ data }); });
 router.get("/products/:id/reports/sales", async (req, res) => {
   if (!validObjectId(req.params.id)) throw fail(400, "INVALID_ID", "Product id is invalid.");
-  const product = await Product.findOne({ _id: req.params.id, agencyId: agency(req) }).select("name reorderLevel").lean(); if (!product) throw fail(404, "NOT_FOUND", "Product was not found.");
+  const product = await Product.findOne({ _id: req.params.id, agencyId: agency(req) }).select("name reorderLevel composition type isActive").lean(); if (!product) throw fail(404, "NOT_FOUND", "Product was not found.");
   const from = req.query.from ? parseDate(req.query.from) : new Date(Date.now() - 90 * 86400000), to = req.query.to ? parseDate(req.query.to) : new Date();
   const unit = ["day", "week", "month"].includes(req.query.interval) ? req.query.interval : "week";
   const series = await StockMovement.aggregate([{ $match: { agencyId: agency(req), productId: product._id, kind: "sale", occurredAt: { $gte: from, $lte: to } } }, { $group: { _id: { $dateTrunc: { date: "$occurredAt", unit, timezone: "Asia/Kolkata" } }, quantity: { $sum: { $abs: "$quantity" } } } }, { $sort: { _id: 1 } }]);
@@ -140,13 +145,14 @@ router.get("/customers", async (req, res) => {
   res.json(await responseList(Customer, filter, req, { name: 1 }));
 });
 router.get("/customers/suggestions", async (req, res) => { const q = cleanText(req.query.q); if (!q) return res.json({ data: [] }); const data = await Customer.find({ agencyId: agency(req), isActive: true, searchName: { $regex: `^${q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, $options: "i" } }).limit(10).select("name phone").lean(); res.json({ data }); });
-router.get("/customers/:id", async (req, res) => { const data = await Customer.findOne({ _id: req.params.id, agencyId: agency(req) }).lean(); if (!data) throw fail(404, "NOT_FOUND", "Customer was not found."); res.json({ data }); });
+router.get("/customers/:id", async (req, res) => { const customer = await Customer.findOne({ _id: req.params.id, agencyId: agency(req) }).lean(); if (!customer) throw fail(404, "NOT_FOUND", "Customer was not found."); const [recentBills, totals] = await Promise.all([Bill.find({ agencyId: agency(req), customerId: customer._id, status: "posted" }).sort({ issuedAt: -1 }).limit(10).lean(), Bill.aggregate([{ $match: { agencyId: agency(req), customerId: customer._id, status: "posted" } }, { $group: { _id: null, balancePaise: { $sum: "$balancePaise" } } }])]); res.json({ data: { ...customer, recentBills, creditBalancePaise: totals[0]?.balancePaise || 0, daysSinceVisit: customer.lastVisitedAt ? Math.floor((Date.now() - new Date(customer.lastVisitedAt).getTime()) / 86400000) : null } }); });
 router.patch("/customers/:id", async (req, res) => {
   const fields = ["name", "address", "phone", "alternatePhone", "email", "whatsapp"];
   const update = Object.fromEntries(fields.filter(k => req.body[k] !== undefined).map(k => [k, cleanText(req.body[k])])); if (update.name !== undefined) update.searchName = update.name.toLowerCase();
   const data = await Customer.findOneAndUpdate({ _id: req.params.id, agencyId: agency(req), isActive: true }, { $set: update }, { new: true, runValidators: true }); if (!data) throw fail(404, "NOT_FOUND", "Customer was not found."); res.json({ data });
 });
 router.post("/customers/bulk-archive", async (req, res) => { const ids = req.body.ids; if (!Array.isArray(ids) || !ids.length) throw fail(400, "INVALID_IDS", "Provide customer ids."); const r = await Customer.updateMany({ _id: { $in: ids }, agencyId: agency(req) }, { $set: { isActive: false } }); res.json({ data: { archived: r.modifiedCount } }); });
+router.delete("/customers/:id", async (req, res) => { const customer = await Customer.findOneAndUpdate({ _id: req.params.id, agencyId: agency(req), isActive: true }, { $set: { isActive: false } }, { new: true }); if (!customer) throw fail(404, "NOT_FOUND", "Customer was not found."); res.json({ data: customer }); });
 router.get("/customers/:id/summary", async (req, res) => {
   const customer = await Customer.findOne({ _id: req.params.id, agencyId: agency(req) }).lean(); if (!customer) throw fail(404, "NOT_FOUND", "Customer was not found.");
   const from = req.query.from ? parseDate(req.query.from) : new Date(0), to = req.query.to ? parseDate(req.query.to) : new Date();
@@ -194,6 +200,7 @@ router.post("/purchases/bulk-void", async (req, res) => {
 // Sales consume earliest-expiring eligible stock first. Posted documents are immutable; corrections use voiding.
 router.post("/bills", async (req, res) => {
   if (!Array.isArray(req.body.items) || !req.body.items.length) throw fail(400, "INVALID_ITEMS", "At least one bill line is required.");
+  const selectedBatches = req.body.items.filter(line => line.batchId).map(line => `${line.productId}:${line.batchId}`); if (new Set(selectedBatches).size !== selectedBatches.length) throw fail(400, "DUPLICATE_BATCH", "A product batch can appear only once on a bill.");
   const bill = await runTransaction(async session => {
     const documentNumber = (await Bill.findOne({ agencyId: agency(req) }).sort({ documentNumber: -1 }).session(session).select("documentNumber").lean())?.documentNumber + 1 || 1;
     const billId = new mongoose.Types.ObjectId();
@@ -202,12 +209,13 @@ router.post("/bills", async (req, res) => {
     const snapshots = []; let subtotal = 0;
     for (const line of req.body.items) {
       const product = await Product.findOne({ _id: line.productId, agencyId: agency(req), isActive: true }).session(session); if (!product) throw fail(400, "INVALID_PRODUCT", "A bill product is invalid.");
-      let remaining = positiveInt(line.quantity, "Quantity");
-      const batches = await Batch.find({ agencyId: agency(req), productId: product._id, quantityOnHand: { $gt: 0 }, expiryDate: { $gt: new Date() } }).sort({ expiryDate: 1 }).session(session);
+      let remaining = Number(line.quantity); if (!Number.isFinite(remaining) || remaining <= 0 || remaining > 100000) throw fail(400, "INVALID_QUANTITY", "Quantity must be positive.");
+      const batchFilter = { agencyId: agency(req), productId: product._id, quantityOnHand: { $gt: 0 }, expiryDate: { $gt: new Date() } }; if (line.batchId) batchFilter._id = line.batchId;
+      const batches = await Batch.find(batchFilter).sort({ expiryDate: 1 }).session(session); if (line.batchId && !batches.length) throw fail(400, "INVALID_BATCH", `Selected batch for ${product.name} is unavailable.`);
       const available = batches.reduce((n, b) => n + b.quantityOnHand, 0); if (available < remaining) throw fail(409, "INSUFFICIENT_STOCK", `Insufficient stock for ${product.name}. Available: ${available}.`);
       for (const batch of batches) {
         if (!remaining) break; const qty = Math.min(remaining, batch.quantityOnHand); batch.quantityOnHand -= qty; await batch.save({ session }); remaining -= qty;
-        const unitPrice = amount(line.unitPricePaise ?? batch.sellPricePaise, "Unit price"), lineTotal = unitPrice * qty; if (!Number.isSafeInteger(lineTotal)) throw fail(400, "AMOUNT_TOO_LARGE", "Bill total is too large."); subtotal += lineTotal;
+        const unitPrice = amount(line.unitPricePaise ?? (customer ? batch.sellPricePaise : batch.mrpPaise), "Unit price"), lineTotal = Math.round(unitPrice * qty); if (!Number.isSafeInteger(lineTotal)) throw fail(400, "AMOUNT_TOO_LARGE", "Bill total is too large."); subtotal += lineTotal;
         snapshots.push({ productId: product._id, batchId: batch._id, name: product.name, batchNumber: batch.batchNumber, expiryDate: batch.expiryDate, quantity: qty, unitPricePaise: unitPrice, unitCostPaise: batch.purchaseUnitCostPaise, mrpPaise: batch.mrpPaise, lineTotalPaise: lineTotal });
         await StockMovement.create([{ agencyId: agency(req), productId: product._id, batchId: batch._id, kind: "sale", quantity: -qty, unitCostPaise: batch.purchaseUnitCostPaise, sourceType: "bill", sourceId: billId, occurredAt: req.body.issuedAt ? parseDate(req.body.issuedAt) : new Date() }], { session });
       }
@@ -215,7 +223,9 @@ router.post("/bills", async (req, res) => {
     const discount = amount(req.body.discountPaise || 0, "Discount"), tax = amount(req.body.taxPaise || 0, "Tax"); if (discount > subtotal) throw fail(400, "INVALID_DISCOUNT", "Discount cannot exceed subtotal.");
     const total = subtotal - discount + tax, paid = amount(req.body.paidPaise || 0, "Paid amount"); if (paid > total) throw fail(400, "INVALID_PAYMENT", "Paid amount cannot exceed bill total.");
     const [doc] = await Bill.create([{ _id: billId, agencyId: agency(req), documentNumber, customerId: customer?._id, customerSnapshot: customer ? { name: customer.name, phone: customer.phone, address: customer.address } : { name: "Walk-in" }, status: "posted", items: snapshots, subtotalPaise: subtotal, discountPaise: discount, taxPaise: tax, totalPaise: total, paidPaise: paid, balancePaise: total - paid, issuedAt: req.body.issuedAt ? parseDate(req.body.issuedAt) : new Date() }], { session });
-    if (customer && paid) await Payment.create([{ agencyId: agency(req), customerId: customer._id, billId: doc._id, kind: "receipt", amountPaise: paid, method: req.body.paymentMethod || "cash", occurredAt: doc.issuedAt }], { session });
+    const sold = new Map(); for (const item of snapshots) sold.set(String(item.productId), (sold.get(String(item.productId)) || 0) + item.quantity);
+    for (const [productId, quantity] of sold) { const product = await Product.findById(productId).session(session); await Consumption.create([{ agencyId: agency(req), productId: product._id, productName: product.name, quantity, sourceType: "bill", sourceId: billId, reason: `Bill #${documentNumber}`, occurredAt: doc.issuedAt }], { session }); }
+    if (customer) { customer.lastVisitedAt = doc.issuedAt; await customer.save({ session }); if (paid) await Payment.create([{ agencyId: agency(req), customerId: customer._id, billId: doc._id, kind: "receipt", amountPaise: paid, method: req.body.paymentMethod || "cash", occurredAt: doc.issuedAt }], { session }); }
     return doc;
   });
   res.status(201).json({ data: bill });
@@ -252,12 +262,43 @@ router.post("/consumptions", async (req, res) => {
     const [record] = await Consumption.create([{ _id: consumptionId, agencyId: agency(req), productId: product._id, productName: product.name, batchId: firstBatch?._id, quantity, reason: cleanText(req.body.reason), occurredAt: req.body.occurredAt ? parseDate(req.body.occurredAt) : new Date() }], { session }); return record;
   }); res.status(201).json({ data: result });
 });
+router.post("/consumptions/bulk", async (req, res) => {
+  if (!Array.isArray(req.body.items) || !req.body.items.length) throw fail(400, "INVALID_ITEMS", "Add at least one product.");
+  const occurredAt = req.body.occurredAt ? parseDate(req.body.occurredAt) : new Date();
+  const totals = new Map();
+  for (const line of req.body.items) { const key = String(line.productId || ""); const quantity = Number(line.quantity); if (!validObjectId(key)) throw fail(400, "INVALID_PRODUCT", "A selected product was not found."); if (!Number.isFinite(quantity) || quantity <= 0) throw fail(400, "INVALID_QUANTITY", "Quantities must be positive."); totals.set(key, (totals.get(key) || 0) + quantity); }
+  const records = await runTransaction(async session => {
+    const out = [];
+    for (const [productId, totalQuantity] of totals) {
+      const product = await Product.findOne({ _id: productId, agencyId: agency(req), isActive: true }).session(session); if (!product) throw fail(400, "INVALID_PRODUCT", "A selected product was not found.");
+      let left = totalQuantity; const batches = await Batch.find({ agencyId: agency(req), productId: product._id, quantityOnHand: { $gt: 0 }, expiryDate: { $gt: new Date() } }).sort({ expiryDate: 1 }).session(session); if (batches.reduce((n, b) => n + b.quantityOnHand, 0) < left) throw fail(409, "INSUFFICIENT_STOCK", `Insufficient stock for ${product.name}.`);
+      const id = new mongoose.Types.ObjectId(); let firstBatch;
+      for (const batch of batches) { if (!left) break; const qty = Math.min(left, batch.quantityOnHand); batch.quantityOnHand -= qty; await batch.save({ session }); left -= qty; firstBatch ||= batch; await StockMovement.create([{ agencyId: agency(req), productId: product._id, batchId: batch._id, kind: "consumption", quantity: -qty, sourceType: "consumption", sourceId: id, occurredAt }], { session }); }
+      const [record] = await Consumption.create([{ _id: id, agencyId: agency(req), productId: product._id, productName: product.name, batchId: firstBatch?._id, quantity: totalQuantity, occurredAt, reason: cleanText(req.body.reason) }], { session }); out.push(record);
+    }
+    return out;
+  });
+  res.status(201).json({ data: records });
+});
 router.get("/reports/consumption", async (req, res) => {
   const match = { agencyId: agency(req), occurredAt: { $gte: req.query.from ? parseDate(req.query.from) : new Date(Date.now() - 90 * 86400000), $lte: req.query.to ? parseDate(req.query.to) : new Date() } };
   if (req.query.productId) match.productId = new mongoose.Types.ObjectId(req.query.productId);
-  const rows = await Consumption.aggregate([{ $match: match }, { $group: { _id: { productId: "$productId", name: "$productName", date: { $dateToString: { format: "%Y-%m-%d", date: "$occurredAt", timezone: "Asia/Kolkata" } } }, quantity: { $sum: "$quantity" } } }, { $sort: { "_id.date": -1, "_id.name": 1 } }]);
-  res.json({ data: rows.map(row => ({ productId: row._id.productId, productName: row._id.name, date: row._id.date, quantity: row.quantity })) });
+  const rows = await Consumption.aggregate([
+    { $match: match },
+    { $group: {
+      _id: {
+        normalizedName: { $toLower: { $trim: { input: { $ifNull: ["$productName", ""] } } } },
+        date: { $dateToString: { format: "%Y-%m-%d", date: "$occurredAt", timezone: "Asia/Kolkata" } },
+      },
+      productId: { $first: "$productId" },
+      productName: { $first: "$productName" },
+      quantity: { $sum: "$quantity" },
+    } },
+    { $sort: { "_id.date": -1, productName: 1 } },
+  ]);
+  res.json({ data: rows.map(row => ({ productId: row.productId, productName: row.productName, date: row._id.date, quantity: row.quantity })) });
 });
+router.get("/reports/expiring", async (req, res) => { const months = [1, 2, 3].includes(Number(req.query.months)) ? Number(req.query.months) : 2; const now = new Date(), end = new Date(now); end.setMonth(end.getMonth() + months); const batches = await Batch.find({ agencyId: agency(req), quantityOnHand: { $gt: 0 }, expiryDate: { $gte: now, $lte: end } }).sort({ expiryDate: 1 }).lean(); const ids = [...new Set(batches.map(b => String(b.productId)))]; const products = await Product.find({ _id: { $in: ids }, agencyId: agency(req) }).select("name type isActive").lean(); const byId = new Map(products.map(p => [String(p._id), p])); const data = batches.map(b => ({ ...b, product: byId.get(String(b.productId)) })).filter(b => b.product).sort((a,b) => a.expiryDate - b.expiryDate); res.json({ data: { months, total: data.length, products: data } }); });
 const orderBookHandler = async (req, res) => {
   const products = await Product.find({ agencyId: agency(req), isActive: true }).lean();
   const stock = await Batch.aggregate([{ $match: { agencyId: agency(req), expiryDate: { $gt: new Date() } } }, { $group: { _id: "$productId", quantity: { $sum: "$quantityOnHand" } } }]);
