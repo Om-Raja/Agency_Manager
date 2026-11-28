@@ -85,7 +85,9 @@ router.post("/products/bulk", async (req, res) => {
   const data = await Product.insertMany(docs, { ordered: false }); res.status(201).json({ data });
 });
 router.get("/products", async (req, res) => {
-  const filter = { agencyId: agency(req), isActive: true };
+  const filter = { agencyId: agency(req) };
+  if (req.query.isActive === "true") filter.isActive = true;
+  if (req.query.isActive === "false") filter.isActive = false;
   if (req.query.type) filter.type = req.query.type;
   if (req.query.q) filter.searchName = { $regex: `^${String(req.query.q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, $options: "i" };
   const result = await responseList(Product, filter, req, { name: 1 });
@@ -298,7 +300,7 @@ router.get("/reports/consumption", async (req, res) => {
   ]);
   res.json({ data: rows.map(row => ({ productId: row.productId, productName: row.productName, date: row._id.date, quantity: row.quantity })) });
 });
-router.get("/reports/expiring", async (req, res) => { const months = [1, 2, 3].includes(Number(req.query.months)) ? Number(req.query.months) : 2; const now = new Date(), end = new Date(now); end.setMonth(end.getMonth() + months); const batches = await Batch.find({ agencyId: agency(req), quantityOnHand: { $gt: 0 }, expiryDate: { $gte: now, $lte: end } }).sort({ expiryDate: 1 }).lean(); const ids = [...new Set(batches.map(b => String(b.productId)))]; const products = await Product.find({ _id: { $in: ids }, agencyId: agency(req) }).select("name type isActive").lean(); const byId = new Map(products.map(p => [String(p._id), p])); const data = batches.map(b => ({ ...b, product: byId.get(String(b.productId)) })).filter(b => b.product).sort((a,b) => a.expiryDate - b.expiryDate); res.json({ data: { months, total: data.length, products: data } }); });
+router.get("/reports/expiring", async (req, res) => { const months = [1, 2, 3].includes(Number(req.query.months)) ? Number(req.query.months) : 2; const now = new Date(), end = new Date(now); end.setMonth(end.getMonth() + months); const batches = await Batch.find({ agencyId: agency(req), quantityOnHand: { $gt: 0 }, expiryDate: { $gte: now, $lte: end } }).sort({ expiryDate: 1 }).lean(); const ids = [...new Set(batches.map(b => String(b.productId)))]; const products = await Product.find({ _id: { $in: ids }, agencyId: agency(req) }).select("name type size isActive").lean(); const byId = new Map(products.map(p => [String(p._id), p])); const data = batches.map(b => ({ ...b, product: byId.get(String(b.productId)) })).filter(b => b.product).sort((a,b) => a.expiryDate - b.expiryDate); res.json({ data: { months, total: data.length, products: data } }); });
 const orderBookHandler = async (req, res) => {
   const products = await Product.find({ agencyId: agency(req), isActive: true }).lean();
   const stock = await Batch.aggregate([{ $match: { agencyId: agency(req), expiryDate: { $gt: new Date() } } }, { $group: { _id: "$productId", quantity: { $sum: "$quantityOnHand" } } }]);
