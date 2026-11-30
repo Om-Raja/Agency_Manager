@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 
 const TOKEN_KEY = "agency-manager-token";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 const navItems = [
   ["dashboard", "home", "Overview"], ["products", "grid", "Products"], ["customers", "users", "Customers"], ["dealers", "dealer", "Dealers"],
   ["bills", "receipt", "Bills"], ["purchases", "box", "Purchases"], ["orderbook", "chart", "Order book"], ["consumption", "clock", "Consumption"],
@@ -20,7 +21,7 @@ const assertValid = (condition, message) => { if (!condition) throw new Error(me
 
 async function request(path, token, options = {}) {
   const { includePagination = false, ...fetchOptions } = options;
-  const response = await fetch(`/api/v1${path}`, {
+  const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
     ...fetchOptions,
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}), ...fetchOptions.headers },
   });
@@ -55,7 +56,7 @@ function NavIcon({ name }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24">{icons[name]}</svg>;
 }
 
-function Auth({ onLogin, notify }) {
+function Auth({ onLogin, notify, installReady, onInstall }) {
   const [signup, setSignup] = useState(false);
   const [busy, setBusy] = useState(false);
   async function submit(event) {
@@ -76,6 +77,7 @@ function Auth({ onLogin, notify }) {
     <Field label="Email" name="email" type="email" autoComplete="email" required />
     <Field label="Password" name="password" type="password" minLength={signup ? 10 : undefined} maxLength={signup ? 200 : undefined} autoComplete={signup ? "new-password" : "current-password"} required />
     <button className="btn" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
+    {installReady&&<button className="btn secondary install-app-button" type="button" onClick={onInstall}>Install Agency Manager</button>}
     <button className="auth-toggle" type="button" onClick={() => setSignup(!signup)}>{signup ? "Already have an account? Sign in" : "New to Agency Manager? Create an account"}</button>
   </form></div>;
 }
@@ -138,6 +140,7 @@ export default function App() {
   const [productReturnPage, setProductReturnPage] = useState("products");
   const [theme, setTheme] = useState(() => localStorage.getItem("agency-manager-theme") || "light");
   const [mobileMenuOpen,setMobileMenuOpen]=useState(false);
+  const [installPrompt,setInstallPrompt]=useState(null);
   const [data, setData] = useState({ products: [], customers: [], dealers: [], bills: [], purchases: [], consumption: [], me: null, dashboard: null });
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState("");
@@ -145,6 +148,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
 
   const notify = useCallback((message, kind = "success") => { setToast(message); setToastType(kind); window.setTimeout(() => setToast(""), 2600); }, []);
+  useEffect(()=>{const capture=event=>{event.preventDefault();setInstallPrompt(event);};const installed=()=>setInstallPrompt(null);window.addEventListener("beforeinstallprompt",capture);window.addEventListener("appinstalled",installed);return()=>{window.removeEventListener("beforeinstallprompt",capture);window.removeEventListener("appinstalled",installed);};},[]);
+  async function installApp(){if(!installPrompt)return;await installPrompt.prompt();await installPrompt.userChoice;setInstallPrompt(null);}
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem("agency-manager-theme", theme); }, [theme]);
   useEffect(() => {
     const stopNumberWheel = event => {
@@ -221,7 +226,7 @@ export default function App() {
   const title = page === "bill-create" ? "Create bill" : page === "product-consumption" ? "Product consumption" : navItems.find(item => item[0] === page)?.[2] || "Overview";
   function openConsumption(productId) { setSelectedProductId(productId); setProductReturnPage(page); setPage("product-consumption"); }
 
-  if (!token) return <><Auth onLogin={setToken} notify={notify} /><Toast message={toast} kind={toastType} /></>;
+  if (!token) return <><Auth onLogin={setToken} notify={notify} installReady={Boolean(installPrompt)} onInstall={installApp}/><Toast message={toast} kind={toastType} /></>;
   return <>
     <div className="shell">
       <aside className={`sidebar ${mobileMenuOpen?"menu-open":""}`}>
@@ -231,7 +236,7 @@ export default function App() {
         <div className="sidebar-foot">{esc(data.me?.user?.name || "Agency owner")}<br/><span>{esc(data.me?.agency?.name || "")}</span><br/><button onClick={async () => { try { await request("/auth/logout", token, { method: "POST" }); } finally { logout(); } }}>Sign out</button></div>
       </aside>
       <section className="main">
-        {page !== "product-consumption"&&<header className="top"><div><div className="eyebrow">{esc(data.me?.agency?.name || "Your agency")}</div><h1>{title}</h1></div><div className="date">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div></header>}
+        {page !== "product-consumption"&&<header className="top"><div><div className="eyebrow">{esc(data.me?.agency?.name || "Your agency")}</div><h1>{title}</h1></div><div className="top-actions">{installPrompt&&<button className="btn secondary install-app-button" type="button" onClick={installApp}>Install app</button>}<div className="date">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div></div></header>}
         <div className="page-content">{busy && !data.me ? <div className="loading">Loading your workspace…</div> : <Page page={page} data={data} setPage={setPage} openModal={setModal} openConsumption={openConsumption} selectedProductId={selectedProductId} productReturnPage={productReturnPage} reload={reload} loadListPage={loadListPage} notify={notify} token={token} onSaved={saved} onBillSaved={async()=>{setPage("bills");await reload();notify("Bill created.");}} />}</div>
       </section>
     </div>

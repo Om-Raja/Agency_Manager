@@ -169,3 +169,6 @@ html,body,#app,.main,.page-content,.sidebar{scrollbar-width:none;-ms-overflow-st
 .form-grid>.full{grid-column:1/-1}
 .consumption-line{grid-template-columns:minmax(0,1fr);align-items:start}
 .consumption-line>.product-picker,.consumption-line>.field.full{grid-column:1/-1}
+.top-actions{display:flex;align-items:center;gap:12px}
+.install-app-button{white-space:nowrap}
+@media(max-width:560px){.top-actions{gap:7px}.top-actions .install-app-button{min-height:40px;padding:8px 10px;font-size:12px}}
