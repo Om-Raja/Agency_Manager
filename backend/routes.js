@@ -1,7 +1,8 @@
 import { Router } from "express";
 import mongoose from "mongoose";
-import { Agency, Bill, Batch, Consumption, Customer, Dealer, Payment, Product, Purchase, StockMovement, User } from "./models.js";
-import { authenticate, createSession, hashPassword, revokeSession, verifyPassword } from "./auth.js";
+import { Agency, Bill, Batch, Consumption, Customer, Dealer, PasswordReset, Payment, Product, Purchase, Session, StockMovement, User } from "./models.js";
+import { authenticate, createSession, hashPassword, isStrongPassword, revokeSession, verifyPassword } from "./auth.js";
+import { createHash, randomBytes } from "node:crypto";
 
 const router = Router();
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
@@ -51,10 +52,59 @@ async function voidBill(id, agencyId, reason, session) {
 
 router.get("/health", (req, res) => res.json({ status: "ok" }));
 
+router.post("/auth/forgot-password", async (req, res) => {
+  const email = cleanText(req.body.email).toLowerCase();
+  if (!/^\S+@\S+\.\S+$/.test(email)) throw fail(400, "INVALID_EMAIL", "Enter a valid email address.");
+  if (!process.env.RESEND_API_KEY || !process.env.PASSWORD_RESET_FROM || !process.env.FRONTEND_URL) {
+    throw fail(503, "PASSWORD_RESET_UNAVAILABLE", "Password reset email is not configured yet. Contact the app administrator.");
+  }
+  const user = await User.findOne({ email, isActive: true }).select("_id email");
+  if (!user) return res.json({ data: { message: "If an account exists for that email, a reset link will be sent." } });
+  const rawToken = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+  await PasswordReset.deleteMany({ userId: user._id });
+  await PasswordReset.create({ userId: user._id, tokenHash, expiresAt: new Date(Date.now() + 60 * 60 * 1000) });
+  const resetUrl = new URL("/", process.env.FRONTEND_URL);
+  resetUrl.searchParams.set("resetToken", rawToken);
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      from: process.env.PASSWORD_RESET_FROM,
+      to: [user.email],
+      subject: "Reset your Agency Manager password",
+      text: `Use this link to reset your Agency Manager password. It expires in one hour.\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
+    }),
+  });
+  if (!response.ok) {
+    await PasswordReset.deleteOne({ tokenHash });
+    console.error("Password reset email delivery failed with status", response.status);
+    throw fail(502, "PASSWORD_RESET_EMAIL_FAILED", "We could not send the reset email. Please try again later.");
+  }
+  res.json({ data: { message: "If an account exists for that email, a reset link will be sent." } });
+});
+
+router.post("/auth/reset-password", async (req, res) => {
+  const rawToken = typeof req.body.token === "string" ? req.body.token : "";
+  const password = req.body.password;
+  if (!rawToken) throw fail(400, "INVALID_RESET_LINK", "This password reset link is invalid or expired.");
+  if (!isStrongPassword(password)) throw fail(400, "WEAK_PASSWORD", "Use at least 8 characters with an uppercase letter, a lowercase letter, and a number.");
+  const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+  const reset = await PasswordReset.findOneAndDelete({ tokenHash, expiresAt: { $gt: new Date() } });
+  if (!reset) throw fail(400, "INVALID_RESET_LINK", "This password reset link is invalid or expired.");
+  const user = await User.findOne({ _id: reset.userId, isActive: true });
+  if (!user) throw fail(400, "INVALID_RESET_LINK", "This password reset link is invalid or expired.");
+  user.passwordHash = await hashPassword(password);
+  await user.save();
+  await Session.deleteMany({ userId: user._id });
+  await PasswordReset.deleteMany({ userId: user._id });
+  res.json({ data: { message: "Password changed. Sign in with your new password." } });
+});
+
 router.post("/auth/signup", async (req, res) => {
   const name = cleanText(req.body.name), email = cleanText(req.body.email).toLowerCase();
   const password = req.body.password, agencyName = cleanText(req.body.agencyName);
-  if (!name || !agencyName || !/^\S+@\S+\.\S+$/.test(email) || typeof password !== "string" || password.length < 10 || password.length > 200) throw fail(400, "INVALID_SIGNUP", "Name, agency name, valid email, and a password of 10–200 characters are required.");
+  if (!name || !agencyName || !/^\S+@\S+\.\S+$/.test(email) || typeof password !== "string" || password.length > 200 || !isStrongPassword(password)) throw fail(400, "INVALID_SIGNUP", "Enter your name, agency name, a valid email, and a password with at least 8 characters, an uppercase letter, a lowercase letter, and a number.");
   const existing = await User.exists({ email }); if (existing) throw fail(409, "EMAIL_EXISTS", "An account with this email already exists.");
   const created = await runTransaction(async session => {
     const [a] = await Agency.create([{ name: agencyName }], { session });

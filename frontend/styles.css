@@ -172,3 +172,4 @@ html,body,#app,.main,.page-content,.sidebar{scrollbar-width:none;-ms-overflow-st
 .top-actions{display:flex;align-items:center;gap:12px}
 .install-app-button{white-space:nowrap}
 @media(max-width:560px){.top-actions{gap:7px}.top-actions .install-app-button{min-height:40px;padding:8px 10px;font-size:12px}}
+.password-checklist{list-style:none;padding:0;margin:8px 0 2px;display:grid;gap:6px;color:var(--muted);font-size:12px}.password-checklist li{display:flex;align-items:center;gap:8px}.password-checklist li span{font-weight:800;color:#b16b43}.password-checklist li.met,.password-checklist li.met span{color:#2f8a55}:root[data-theme=dark] .password-checklist li.met,:root[data-theme=dark] .password-checklist li.met span{color:#83d49a}.forgot-password-link{margin-top:8px!important}

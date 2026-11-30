@@ -13,7 +13,9 @@ Small agencies often track stock, sales, customer credit, supplier purchases, an
 - **Plan reorders:** Estimate product needs from the previous 90 days of consumption, subtract usable unexpired stock, and show products that need replenishment.
 - **Spot approaching expiries:** Review inventory expiring within a selected one-to-three-month window.
 - **Keep records safer:** Stock changes from purchases, bills, and consumption are recorded through the API; financial and stock operations that span multiple records use MongoDB transactions.
-- **Resume interrupted entry:** Unfinished bill and purchase forms save in this browser and can be restored for up to seven days after the last change. These drafts are device- and browser-specific; they do not sync to another device.
+- **Resume interrupted entry:** Unfinished forms—including bills, purchases, and other entry forms—save in this browser and can be restored for up to seven days after the last change. Drafts save on the device and do not sync to another device.
+- **Keep an account signed in:** The app remembers the sign-in on that device and signs out after three days without opening the app. Passwords are stored as one-way scrypt hashes, never as readable text.
+- **Recover account access:** Users can request a time-limited password reset link by email. New and reset passwords require at least eight characters, an uppercase letter, a lowercase letter, and a number.
 
 The interface adapts to mobile screens and includes a mobile navigation menu and in-app dropdowns. The app is installable as a PWA on supported browsers when served over HTTPS. Its service worker caches the app shell only; posting bills, purchases, or stock changes still requires a network connection.
 
@@ -97,6 +99,7 @@ The app can be deployed as one Express service that serves `frontend/dist`, or a
 
 1. Create the backend project with the Vercel project root set to `backend`. Vercel detects the Express app in `server.js`.
 2. Configure backend environment variables: `MONGO_URI` for a production MongoDB replica set, and `CORS_ORIGINS` for the exact frontend origin (for example, `https://agency-manager.vercel.app`). Do not include a trailing slash in the origin.
+   Configure `RESEND_API_KEY`, `PASSWORD_RESET_FROM`, and `FRONTEND_URL` to enable password reset email. `PASSWORD_RESET_FROM` must use a sender domain verified with Resend; `FRONTEND_URL` is the deployed frontend origin, without a trailing slash. Keep the Resend API key only in backend environment settings.
 3. Deploy the backend and confirm its health endpoint: `https://<backend-domain>/api/v1/health`.
 4. Create the frontend project with root set to `frontend`. Set `VITE_API_BASE_URL` to the backend origin only (for example, `https://agency-api.vercel.app`, without `/api/v1`). Vite includes this public value in the frontend bundle at build time.
 5. If the frontend production URL was not known before deploying the backend, update `CORS_ORIGINS` to include it and redeploy the backend. Redeploy the frontend after changing `VITE_API_BASE_URL`.

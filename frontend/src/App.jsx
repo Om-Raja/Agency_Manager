@@ -2,7 +2,31 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 
 const TOKEN_KEY = "agency-manager-token";
+const LAST_OPEN_KEY = "agency-manager-last-opened";
+const AUTH_IDLE_LIMIT_MS = 3 * 24 * 60 * 60 * 1000;
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
+const PASSWORD_RESET_TOKEN = new URLSearchParams(window.location.search).get("resetToken") || "";
+if (PASSWORD_RESET_TOKEN) window.history.replaceState({}, "", window.location.pathname);
+function loadSavedToken() {
+  try {
+    if (PASSWORD_RESET_TOKEN) return null;
+    const token = localStorage.getItem(TOKEN_KEY);
+    const lastOpened = Number(localStorage.getItem(LAST_OPEN_KEY));
+    if (!token || !Number.isFinite(lastOpened) || Date.now() - lastOpened >= AUTH_IDLE_LIMIT_MS) {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(LAST_OPEN_KEY);
+      return null;
+    }
+    localStorage.setItem(LAST_OPEN_KEY, String(Date.now()));
+    return token;
+  } catch { return null; }
+}
+const passwordChecks = password => [
+  { label: "At least 8 characters", met: password.length >= 8 },
+  { label: "One uppercase letter (A–Z)", met: /[A-Z]/.test(password) },
+  { label: "One lowercase letter (a–z)", met: /[a-z]/.test(password) },
+  { label: "One number (0–9)", met: /\d/.test(password) },
+];
 const navItems = [
   ["dashboard", "home", "Overview"], ["products", "grid", "Products"], ["customers", "users", "Customers"], ["dealers", "dealer", "Dealers"],
   ["bills", "receipt", "Bills"], ["purchases", "box", "Purchases"], ["orderbook", "chart", "Order book"], ["consumption", "clock", "Consumption"],
@@ -57,28 +81,46 @@ function NavIcon({ name }) {
 }
 
 function Auth({ onLogin, notify, installReady, onInstall }) {
-  const [signup, setSignup] = useState(false);
+  const resetToken = PASSWORD_RESET_TOKEN;
+  const [mode, setMode] = useState(() => resetToken ? "reset" : "login");
   const [busy, setBusy] = useState(false);
+  const [password, setPassword] = useState("");
+  const signup = mode === "signup";
+  const hasPassword = mode === "signup" || mode === "reset";
+  function changeMode(next) { setMode(next); setPassword(""); }
   async function submit(event) {
     event.preventDefault(); setBusy(true);
     const data = Object.fromEntries(new FormData(event.currentTarget));
     if (signup && (!data.name.trim() || !data.agencyName.trim())) { notify("Enter your name and agency name.", "error"); setBusy(false); return; }
     try {
-      const result = await send(signup ? "/auth/signup" : "/auth/login", null, data);
-      onLogin(result.accessToken);
+      if (hasPassword && passwordChecks(data.password).some(check => !check.met)) throw new Error("Meet all password requirements before continuing.");
+      if (mode === "forgot") {
+        const result = await send("/auth/forgot-password", null, data);
+        notify(result.message || "If an account exists for that email, a reset link will be sent.");
+      } else if (mode === "reset") {
+        const result = await send("/auth/reset-password", null, { token: resetToken, password: data.password });
+        window.history.replaceState({}, "", window.location.pathname);
+        changeMode("login");
+        notify(result.message || "Password changed. Sign in with your new password.");
+      } else {
+        const result = await send(signup ? "/auth/signup" : "/auth/login", null, data);
+        onLogin(result.accessToken);
+      }
     } catch (error) { notify(error.message, "error"); }
     finally { setBusy(false); }
   }
   return <div className="auth-wrap"><form className="auth-card" onSubmit={submit}>
     <div className="brand" style={{ padding: "0 0 22px", color: "#174c3a" }}>Agency<span>Manager</span></div>
-    <h1>{signup ? "Set up your agency" : "Welcome back"}</h1>
-    <p>{signup ? "Create an owner account to get started." : "Sign in to manage your business."}</p>
+    <h1>{signup ? "Set up your agency" : mode === "forgot" ? "Reset your password" : mode === "reset" ? "Choose a new password" : "Welcome back"}</h1>
+    <p>{signup ? "Create an owner account to get started." : mode === "forgot" ? "Enter your account email and we’ll send a reset link." : mode === "reset" ? "Choose a strong password for your account." : "Sign in to manage your business."}</p>
     {signup && <><Field label="Your name" name="name" required /><Field label="Agency name" name="agencyName" required /></>}
-    <Field label="Email" name="email" type="email" autoComplete="email" required />
-    <Field label="Password" name="password" type="password" minLength={signup ? 10 : undefined} maxLength={signup ? 200 : undefined} autoComplete={signup ? "new-password" : "current-password"} required />
-    <button className="btn" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : "Sign in"}</button>
+    {mode !== "reset" && <Field label="Email" name="email" type="email" autoComplete="email" required />}
+    {mode !== "forgot" && <><Field label="Password" name="password" type="password" minLength={hasPassword ? 8 : undefined} maxLength={hasPassword ? 200 : undefined} autoComplete={hasPassword ? "new-password" : "current-password"} value={password} onChange={event => setPassword(event.target.value)} required />{hasPassword&&<ul className="password-checklist" aria-live="polite">{passwordChecks(password).map(check=><li key={check.label} className={check.met?"met":""}><span aria-hidden="true">{check.met?"✓":"○"}</span>{check.label}</li>)}</ul>}</>}
+    <button className="btn" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : mode === "forgot" ? "Send reset link" : mode === "reset" ? "Set new password" : "Sign in"}</button>
     {installReady&&<button className="btn secondary install-app-button" type="button" onClick={onInstall}>Install Agency Manager</button>}
-    <button className="auth-toggle" type="button" onClick={() => setSignup(!signup)}>{signup ? "Already have an account? Sign in" : "New to Agency Manager? Create an account"}</button>
+    {mode === "login"&&<button className="auth-toggle forgot-password-link" type="button" onClick={()=>changeMode("forgot")}>Forgot password?</button>}
+    {mode !== "reset"&&<button className="auth-toggle" type="button" onClick={() => changeMode(signup ? "login" : "signup")}>{signup ? "Already have an account? Sign in" : "New to Agency Manager? Create an account"}</button>}
+    {(mode === "forgot" || mode === "reset")&&<button className="auth-toggle" type="button" onClick={()=>{window.history.replaceState({},"",window.location.pathname);changeMode("login");}}>Back to sign in</button>}
   </form></div>;
 }
 
@@ -91,6 +133,7 @@ function AppSelect({ className="input",name,value,defaultValue,onChange,required
   const [open,setOpen]=useState(false);const [position,setPosition]=useState(null);const triggerRef=useRef(null);const listRef=useRef(null);
   const selected=String(value??internalValue);const selectedOption=options.find(option=>option.value===selected);
   function updatePosition(){const rect=triggerRef.current?.getBoundingClientRect();if(!rect)return;const gap=6,pad=10,below=window.innerHeight-rect.bottom-pad,above=rect.top-pad,max=Math.min(280,Math.max(below,above));const showBelow=below>=Math.min(220,above);const width=Math.min(rect.width,window.innerWidth-pad*2);const left=Math.max(pad,Math.min(rect.left,window.innerWidth-width-pad));setPosition({left,width,maxHeight:Math.max(100,max),...(showBelow?{top:rect.bottom+gap}:{bottom:window.innerHeight-rect.top+gap})});}
+  useEffect(()=>{const form=triggerRef.current?.form,hidden=triggerRef.current?.previousElementSibling;if(!form||!hidden||!name)return;const named=Array.from(form.elements).filter(field=>field.name===name),index=named.indexOf(hidden);const restore=event=>{const item=event.detail?.fields?.find(field=>field.name===name&&field.index===index);if(!item)return;const next=String(item.value??"");if(value===undefined)setInternalValue(next);onChange?.({target:{value:next},currentTarget:{value:next}});};form.addEventListener("agency-manager-draft-restore",restore);return()=>form.removeEventListener("agency-manager-draft-restore",restore);},[name,value,onChange]);
   useEffect(()=>{if(!open)return;updatePosition();const reposition=()=>updatePosition();const closeOutside=event=>{if(!triggerRef.current?.contains(event.target)&&!listRef.current?.contains(event.target))setOpen(false);};const closeEscape=event=>{if(event.key==="Escape"){setOpen(false);triggerRef.current?.focus();}};window.addEventListener("resize",reposition);window.addEventListener("scroll",reposition,true);document.addEventListener("pointerdown",closeOutside,true);document.addEventListener("keydown",closeEscape);return()=>{window.removeEventListener("resize",reposition);window.removeEventListener("scroll",reposition,true);document.removeEventListener("pointerdown",closeOutside,true);document.removeEventListener("keydown",closeEscape);};},[open]);
   useEffect(()=>{if(openOnSearch){setOpen(true);requestAnimationFrame(updatePosition);}else setOpen(false);},[openOnSearch]);
   function choose(option){if(option.disabled)return;if(value===undefined)setInternalValue(option.value);onChange?.({target:{value:option.value},currentTarget:{value:option.value}});setOpen(false);}
@@ -134,7 +177,7 @@ function TableShell({ children }) { return <div className="panel table-wrap"><ta
 function EmptyRow({ columns, children }) { return <tr><td colSpan={columns} className="empty">{children}</td></tr>; }
 
 export default function App() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY));
+  const [token, setToken] = useState(loadSavedToken);
   const [page, setPage] = useState("dashboard");
   const [selectedProductId, setSelectedProductId] = useState(null);
   const [productReturnPage, setProductReturnPage] = useState("products");
@@ -147,7 +190,7 @@ export default function App() {
   const [toastType, setToastType] = useState("success");
   const [busy, setBusy] = useState(false);
 
-  const notify = useCallback((message, kind = "success") => { setToast(message); setToastType(kind); window.setTimeout(() => setToast(""), 2600); }, []);
+  const notify = useCallback((message, kind = "success") => { setToast(message); setToastType(kind); window.setTimeout(() => setToast(current => current === message ? "" : current), 2600); }, []);
   useEffect(()=>{const capture=event=>{event.preventDefault();setInstallPrompt(event);};const installed=()=>setInstallPrompt(null);window.addEventListener("beforeinstallprompt",capture);window.addEventListener("appinstalled",installed);return()=>{window.removeEventListener("beforeinstallprompt",capture);window.removeEventListener("appinstalled",installed);};},[]);
   async function installApp(){if(!installPrompt)return;await installPrompt.prompt();await installPrompt.userChoice;setInstallPrompt(null);}
   useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem("agency-manager-theme", theme); }, [theme]);
@@ -162,25 +205,45 @@ export default function App() {
     return () => document.removeEventListener("wheel", stopNumberWheel, true);
   }, []);
   useEffect(() => {
+    if (!token) return;
+    const refreshLastOpened = () => {
+      if (document.visibilityState !== "visible") return;
+      const lastOpened = Number(localStorage.getItem(LAST_OPEN_KEY));
+      if (!Number.isFinite(lastOpened) || Date.now() - lastOpened >= AUTH_IDLE_LIMIT_MS) {
+        logout();
+        return;
+      }
+      localStorage.setItem(LAST_OPEN_KEY, String(Date.now()));
+    };
+    document.addEventListener("visibilitychange", refreshLastOpened);
+    document.addEventListener("pointerdown", refreshLastOpened);
+    document.addEventListener("keydown", refreshLastOpened);
+    return () => { document.removeEventListener("visibilitychange", refreshLastOpened); document.removeEventListener("pointerdown", refreshLastOpened); document.removeEventListener("keydown", refreshLastOpened); };
+  }, [token]);
+  useEffect(() => {
     const agencyId=data.me?.agency?._id||data.me?.agency?.id;
     if(!agencyId)return;
     const attached=new WeakSet();const dirtyKeys=new Set();const formKeys=new WeakMap();
     const draftKey=form=>{const label=form.querySelector("h2")?.textContent?.trim()||form.getAttribute("aria-label")||"form";const slug=label.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");return `agency-manager-form-draft-${agencyId}-${slug}`;};
+    const saveForm=(form,key)=>{const counts={};const fields=[];for(const field of form.elements){if(!field.name||field.type==="password"||field.type==="submit"||field.type==="button")continue;const index=counts[field.name]||0;counts[field.name]=index+1;fields.push({name:field.name,index,value:field.type==="checkbox"?field.checked:field.value});}try{localStorage.setItem(key,JSON.stringify({savedAt:Date.now(),fields}));dirtyKeys.add(key);}catch{}};
+    const saveOpenForms=()=>{document.querySelectorAll("form").forEach(form=>{const key=formKeys.get(form);if(key)saveForm(form,key);});};
     const attach=form=>{
       if(attached.has(form)||form.matches(".bill-editor,.purchase-entry-modal"))return;
       attached.add(form);const key=draftKey(form);let saved=null;try{saved=JSON.parse(localStorage.getItem(key)||"null");}catch{}
       if(saved&&Number.isFinite(saved.savedAt)&&Date.now()-saved.savedAt<ENTRY_DRAFT_TTL_MS&&Array.isArray(saved.fields)){
-        const counts={};for(const field of form.elements){if(!field.name)continue;const index=counts[field.name]||0;counts[field.name]=index+1;const value=saved.fields.find(item=>item.name===field.name&&item.index===index);if(!value)continue;if(field.type==="checkbox")field.checked=value.value;else field.value=value.value;field.dispatchEvent(new Event(field.type==="checkbox"||field.tagName==="SELECT"?"change":"input",{bubbles:true}));}
+        const counts={};for(const field of form.elements){if(!field.name)continue;const index=counts[field.name]||0;counts[field.name]=index+1;const value=saved.fields.find(item=>item.name===field.name&&item.index===index);if(!value)continue;const prototype=field.type==="checkbox"?HTMLInputElement.prototype:field instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:field instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;const property=field.type==="checkbox"?"checked":"value";const setter=Object.getOwnPropertyDescriptor(prototype,property)?.set;if(setter)setter.call(field,value.value);field.dispatchEvent(new Event(field.type==="checkbox"||field.tagName==="SELECT"?"change":"input",{bubbles:true}));}form.dispatchEvent(new CustomEvent("agency-manager-draft-restore",{detail:saved}));
         const message=document.createElement("p");message.className="muted full";message.setAttribute("role","status");message.textContent="Restored your unfinished form. Changes save automatically and drafts expire after 7 days without changes.";form.querySelector("h2")?.after(message);dirtyKeys.add(key);
       }else if(saved){try{localStorage.removeItem(key);}catch{}}
-      formKeys.set(form,key);const save=()=>{const counts={};const fields=[];for(const field of form.elements){if(!field.name||field.type==="password"||field.type==="submit"||field.type==="button")continue;const index=counts[field.name]||0;counts[field.name]=index+1;fields.push({name:field.name,index,value:field.type==="checkbox"?field.checked:field.value});}try{localStorage.setItem(key,JSON.stringify({savedAt:Date.now(),fields}));dirtyKeys.add(key);}catch{}};
+      formKeys.set(form,key);const save=()=>saveForm(form,key);
       form.addEventListener("input",save);form.addEventListener("change",save);
     };
     const scan=node=>{if(node instanceof HTMLFormElement)attach(node);node.querySelectorAll?.("form").forEach(attach);};
     scan(document.body);const observer=new MutationObserver(records=>records.forEach(record=>{record.addedNodes.forEach(scan);record.removedNodes.forEach(node=>{const forms=[];if(node instanceof HTMLFormElement)forms.push(node);node.querySelectorAll?.("form").forEach(form=>forms.push(form));for(const form of forms){if(form.dataset.draftSubmitted!=="true")continue;const key=formKeys.get(form);if(key){try{localStorage.removeItem(key);}catch{}dirtyKeys.delete(key);}}});}));observer.observe(document.body,{childList:true,subtree:true});
     const markSubmitted=event=>{if(event.target instanceof HTMLFormElement&&formKeys.has(event.target))event.target.dataset.draftSubmitted="true";};document.addEventListener("submit",markSubmitted,true);
     const warn=event=>{if(dirtyKeys.size){event.preventDefault();event.returnValue="";}};window.addEventListener("beforeunload",warn);
-    return()=>{observer.disconnect();document.removeEventListener("submit",markSubmitted,true);window.removeEventListener("beforeunload",warn);};
+    const persistOnHide=()=>{if(document.visibilityState==="hidden")saveOpenForms();};
+    document.addEventListener("visibilitychange",persistOnHide);window.addEventListener("pagehide",saveOpenForms);
+    return()=>{observer.disconnect();document.removeEventListener("submit",markSubmitted,true);document.removeEventListener("visibilitychange",persistOnHide);window.removeEventListener("pagehide",saveOpenForms);window.removeEventListener("beforeunload",warn);};
   },[data.me?.agency?._id,data.me?.agency?.id]);
   useEffect(() => {
     const timers = new WeakMap();
@@ -208,8 +271,8 @@ export default function App() {
       ]);
       setData({ me, dashboard, products: products.data || [], productPagination: products.pagination, customers: customers.data || [], customerPagination: customers.pagination, dealers: dealers.data || [], dealerPagination: dealers.pagination, bills: bills.data || [], billPagination: bills.pagination, purchases: purchases.data || [], purchasePagination: purchases.pagination, consumption: consumption.data || [], consumptionPagination: consumption.pagination });
     } catch (error) {
-      notify(error.message, "error");
       if (error.status === 401) logout();
+      else notify(error.message, "error");
     } finally { setBusy(false); }
   }, [token, notify]);
   const loadListPage = useCallback(async (collection, page = 1, params = {}) => {
@@ -220,13 +283,14 @@ export default function App() {
       setData(previous => ({ ...previous, [collection]: result.data || [], [paginationKey]: result.pagination }));
     } catch (error) { notify(error.message, "error"); }
   }, [token, notify]);
-  useEffect(() => { if (token) { sessionStorage.setItem(TOKEN_KEY, token); reload(); } else sessionStorage.removeItem(TOKEN_KEY); }, [token, reload]);
+  useEffect(() => { if (token) { localStorage.setItem(TOKEN_KEY, token); localStorage.setItem(LAST_OPEN_KEY, String(Date.now())); reload(); } else { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(LAST_OPEN_KEY); } }, [token, reload]);
+  function login(accessToken) { setToast(""); setToken(accessToken); }
   function logout() { setToken(null); setData({ products: [], customers: [], dealers: [], bills: [], purchases: [], consumption: [], me: null, dashboard: null }); }
   async function saved(message = "Changes saved.") { setModal(null); await reload(); notify(message); }
   const title = page === "bill-create" ? "Create bill" : page === "product-consumption" ? "Product consumption" : navItems.find(item => item[0] === page)?.[2] || "Overview";
   function openConsumption(productId) { setSelectedProductId(productId); setProductReturnPage(page); setPage("product-consumption"); }
 
-  if (!token) return <><Auth onLogin={setToken} notify={notify} installReady={Boolean(installPrompt)} onInstall={installApp}/><Toast message={toast} kind={toastType} /></>;
+  if (!token) return <><Auth onLogin={login} notify={notify} installReady={Boolean(installPrompt)} onInstall={installApp}/><Toast message={toast} kind={toastType} /></>;
   return <>
     <div className="shell">
       <aside className={`sidebar ${mobileMenuOpen?"menu-open":""}`}>
@@ -266,7 +330,7 @@ function Metric({ label, value, note }) { return <div className="card"><div clas
 function Section({ title, children, className = "" }) { return <div className="section-head"><h2>{title}</h2><div className={`toolbar ${className}`}>{children}</div></div>; }
 function Pagination({ pagination, onPage }) { if (!pagination) return null; const start=pagination.total?((pagination.page-1)*pagination.limit)+1:0, end=Math.min(pagination.page*pagination.limit,pagination.total); return <div className="pagination-controls"><span>Showing {start}–{end} of {pagination.total}</span><div><button className="btn secondary" disabled={pagination.page<=1} onClick={()=>onPage(pagination.page-1)}>Previous</button><span>Page {pagination.page} of {Math.max(1,pagination.pages)}</span><button className="btn secondary" disabled={pagination.page>=pagination.pages} onClick={()=>onPage(pagination.page+1)}>Next</button></div></div>; }
 function ExpiryTable({ rows, months }) { return <TableShell><thead><tr><th>Product</th><th>Type</th><th>Size</th><th>Batch</th><th>Expiry</th><th>Quantity</th></tr></thead><tbody>{rows.map(b => <tr key={b._id}><td><strong>{b.product.name}</strong></td><td>{b.product.type?.replaceAll("_"," ")||"—"}</td><td>{b.product.size||"—"}</td><td>{b.batchNumber}</td><td>{date(b.expiryDate)}</td><td>{b.quantityOnHand}</td></tr>)}{!rows.length && <EmptyRow columns={6}>No products expire in the next {months} month(s).</EmptyRow>}</tbody></TableShell>; }
-function ExpiryPanel({ notify }) { const [months, setMonths] = useState(2); const [rows, setRows] = useState([]); const [showAll, setShowAll] = useState(false); useEffect(() => { request(`/reports/expiring?months=${months}`, sessionStorage.getItem(TOKEN_KEY)).then(x => setRows(x.products || [])).catch(e => notify(e.message,"error")); }, [months,notify]); return <><Section title="Products nearing expiry"><div className="expiry-actions"><label className="field">Alert window<AppSelect className="input" value={months} onChange={e => setMonths(Number(e.target.value))}><option value="1">1 month</option><option value="2">2 months</option><option value="3">3 months</option></AppSelect></label><button className="btn secondary" onClick={() => setShowAll(true)}>View full list</button></div></Section><ExpiryTable rows={rows.slice(0,10)} months={months}/>{showAll&&<div className="modal-back" onMouseDown={e=>e.target===e.currentTarget&&setShowAll(false)}><section className="modal expiry-modal"><h2>All products expiring within {months} month{months===1?"":"s"}</h2><ExpiryTable rows={rows} months={months}/><div className="actions"><button className="btn" onClick={()=>setShowAll(false)}>Close</button></div></section></div>}</>; }
+function ExpiryPanel({ notify }) { const [months, setMonths] = useState(2); const [rows, setRows] = useState([]); const [showAll, setShowAll] = useState(false); useEffect(() => { request(`/reports/expiring?months=${months}`, localStorage.getItem(TOKEN_KEY)).then(x => setRows(x.products || [])).catch(e => notify(e.message,"error")); }, [months,notify]); return <><Section title="Products nearing expiry"><div className="expiry-actions"><label className="field">Alert window<AppSelect className="input" value={months} onChange={e => setMonths(Number(e.target.value))}><option value="1">1 month</option><option value="2">2 months</option><option value="3">3 months</option></AppSelect></label><button className="btn secondary" onClick={() => setShowAll(true)}>View full list</button></div></Section><ExpiryTable rows={rows.slice(0,10)} months={months}/>{showAll&&<div className="modal-back" onMouseDown={e=>e.target===e.currentTarget&&setShowAll(false)}><section className="modal expiry-modal"><h2>All products expiring within {months} month{months===1?"":"s"}</h2><ExpiryTable rows={rows} months={months}/><div className="actions"><button className="btn" onClick={()=>setShowAll(false)}>Close</button></div></section></div>}</>; }
 
 function ProductsPage({ data, loadListPage, openModal, openConsumption, reload }) {
   const [query, setQuery] = useState("");
@@ -324,7 +388,7 @@ function OrderBook({ notify, openPurchase }) {
   const calculate = useCallback(async (horizon,page=1) => {
     const sequence=++requestSequence.current;
     setLoading(true);
-    try { const result=await requestPage("/reports/order-book", sessionStorage.getItem(TOKEN_KEY), {horizonDays:String(horizon),lookbackDays:"90",page:String(page)}); if(sequence===requestSequence.current){setRows(result.data||[]);setPagination(result.pagination);} }
+    try { const result=await requestPage("/reports/order-book", localStorage.getItem(TOKEN_KEY), {horizonDays:String(horizon),lookbackDays:"90",page:String(page)}); if(sequence===requestSequence.current){setRows(result.data||[]);setPagination(result.pagination);} }
     catch (error) { if(sequence===requestSequence.current)notify(error.message, "error"); }
     finally { if(sequence===requestSequence.current)setLoading(false); }
   }, [notify]);

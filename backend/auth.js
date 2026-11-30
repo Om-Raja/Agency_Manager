@@ -12,6 +12,14 @@ export async function hashPassword(password) {
   return `${salt.toString("hex")}:${Buffer.from(key).toString("hex")}`;
 }
 
+export function isStrongPassword(password) {
+  return typeof password === "string"
+    && password.length >= 8
+    && /[A-Z]/.test(password)
+    && /[a-z]/.test(password)
+    && /\d/.test(password);
+}
+
 export async function verifyPassword(password, encoded) {
   const [saltHex, keyHex] = (encoded || "").split(":");
   if (!saltHex || !keyHex) return false;
@@ -22,7 +30,7 @@ export async function verifyPassword(password, encoded) {
 
 export async function createSession(userId) {
   const raw = token();
-  await Session.create({ userId, tokenHash: digest(raw), expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 14) });
+  await Session.create({ userId, tokenHash: digest(raw), expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3) });
   return raw;
 }
 
@@ -32,6 +40,7 @@ export async function authenticate(req, res, next) {
     if (!raw) return res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Sign in to continue." } });
     const session = await Session.findOne({ tokenHash: digest(raw), expiresAt: { $gt: new Date() } });
     if (!session) return res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Session is invalid or expired." } });
+    await Session.updateOne({ _id: session._id }, { $set: { expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3) } });
     const user = await User.findOne({ _id: session.userId, isActive: true }).select("_id agencyId name email role");
     if (!user) return res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Account is inactive." } });
     req.user = user;
