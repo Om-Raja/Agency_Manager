@@ -85,9 +85,10 @@ function Auth({ onLogin, notify, installReady, onInstall }) {
   const [mode, setMode] = useState(() => resetToken ? "reset" : "login");
   const [busy, setBusy] = useState(false);
   const [password, setPassword] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const signup = mode === "signup";
   const hasPassword = mode === "signup" || mode === "reset";
-  function changeMode(next) { setMode(next); setPassword(""); }
+  function changeMode(next) { setMode(next); setPassword(""); setPasswordVisible(false); }
   async function submit(event) {
     event.preventDefault(); setBusy(true);
     const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -115,7 +116,7 @@ function Auth({ onLogin, notify, installReady, onInstall }) {
     <p>{signup ? "Create an owner account to get started." : mode === "forgot" ? "Enter your account email and we’ll send a reset link." : mode === "reset" ? "Choose a strong password for your account." : "Sign in to manage your business."}</p>
     {signup && <><Field label="Your name" name="name" required /><Field label="Agency name" name="agencyName" required /></>}
     {mode !== "reset" && <Field label="Email" name="email" type="email" autoComplete="email" required />}
-    {mode !== "forgot" && <><Field label="Password" name="password" type="password" minLength={hasPassword ? 8 : undefined} maxLength={hasPassword ? 200 : undefined} autoComplete={hasPassword ? "new-password" : "current-password"} value={password} onChange={event => setPassword(event.target.value)} required />{hasPassword&&<ul className="password-checklist" aria-live="polite">{passwordChecks(password).map(check=><li key={check.label} className={check.met?"met":""}><span aria-hidden="true">{check.met?"✓":"○"}</span>{check.label}</li>)}</ul>}</>}
+    {mode !== "forgot" && <><label className="field">Password<span className="auth-password-control"><input id="auth-password" className="input" name="password" type={passwordVisible?"text":"password"} minLength={hasPassword ? 8 : undefined} maxLength={hasPassword ? 200 : undefined} autoComplete={hasPassword ? "new-password" : "current-password"} value={password} onChange={event => setPassword(event.target.value)} required/><button className="password-toggle" type="button" aria-label={passwordVisible?"Hide password":"Show password"} aria-pressed={passwordVisible} aria-controls="auth-password" onClick={()=>setPasswordVisible(value=>!value)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{passwordVisible?<><path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A11.7 11.7 0 0 1 12 5c5.2 0 8.7 4.1 10 7-.4 1-1.1 2.1-2 3.1"/><path d="M6.2 6.2C3.9 7.6 2.5 9.8 2 12c1.3 2.9 4.8 7 10 7 1.2 0 2.4-.2 3.4-.7"/></>:<><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>}</svg></button></span></label>{hasPassword&&<ul className="password-checklist" aria-live="polite">{passwordChecks(password).map(check=><li key={check.label} className={check.met?"met":""}><span aria-hidden="true">{check.met?"✓":"○"}</span>{check.label}</li>)}</ul>}</>}
     <button className="btn" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : mode === "forgot" ? "Send reset link" : mode === "reset" ? "Set new password" : "Sign in"}</button>
     {installReady&&<button className="btn secondary install-app-button" type="button" onClick={onInstall}>Install Agency Manager</button>}
     {mode === "login"&&<button className="auth-toggle forgot-password-link" type="button" onClick={()=>changeMode("forgot")}>Forgot password?</button>}
