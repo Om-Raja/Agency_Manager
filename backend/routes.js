@@ -147,8 +147,11 @@ router.post("/products/bulk", async (req, res) => {
   if (!Array.isArray(products) || !products.length || products.length > 100) throw fail(400, "INVALID_PRODUCTS", "Provide between 1 and 100 products.");
   const docs = products.map((p, i) => {
     const name = cleanText(p.name); if (!name) throw fail(400, "INVALID_PRODUCT", `Product ${i + 1} requires a name.`);
-    return { agencyId: agency(req), name, searchName: name.toLowerCase(), brand: cleanText(p.brand), composition: cleanText(p.composition), type: p.type || "other", size: cleanText(p.size), stripSize: ["tablet", "capsule"].includes(p.type) && p.stripSize ? Number(p.stripSize) : undefined, barcode: cleanText(p.barcode), reorderLevel: Math.max(0, Number(p.reorderLevel) || 0) };
+    return { agencyId: agency(req), name, searchName: name.toLowerCase(), brand: cleanText(p.brand), composition: cleanText(p.composition), type: p.type || "other", size: cleanText(p.size), stripSize: ["tablet", "capsule"].includes(p.type) && p.stripSize ? Number(p.stripSize) : undefined, barcode: cleanText(p.barcode) || undefined, reorderLevel: Math.max(0, Number(p.reorderLevel) || 0) };
   });
+  const barcodes = docs.map(product => product.barcode).filter(Boolean);
+  if (new Set(barcodes).size !== barcodes.length) throw fail(409, "BARCODE_EXISTS", "Each barcode can only be assigned to one product in this agency.");
+  if (barcodes.length && await Product.exists({ agencyId: agency(req), barcode: { $in: barcodes } })) throw fail(409, "BARCODE_EXISTS", "A product already uses one of these barcodes in this agency.");
   const data = await Product.insertMany(docs, { ordered: false }); res.status(201).json({ data });
 });
 router.get("/products", async (req, res) => {
@@ -156,7 +159,11 @@ router.get("/products", async (req, res) => {
   if (req.query.isActive === "true") filter.isActive = true;
   if (req.query.isActive === "false") filter.isActive = false;
   if (req.query.type) filter.type = req.query.type;
-  if (req.query.q) filter.searchName = { $regex: `${req.query.contains === "true" ? "" : "^"}${String(req.query.q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, $options: "i" };
+  if (req.query.q) {
+    const query = cleanText(req.query.q);
+    const searchName = { $regex: `${req.query.contains === "true" ? "" : "^"}${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, $options: "i" };
+    filter.$or = [{ searchName }, { barcode: query }];
+  }
   const result = await responseList(Product, filter, req, { name: 1 });
   const ids = result.data.map(x => x._id);
   const stocks = await Batch.aggregate([{ $match: { agencyId: agency(req), productId: { $in: ids }, expiryDate: { $gt: new Date() } } }, { $group: { _id: "$productId", available: { $sum: "$quantityOnHand" } } }]);
@@ -166,6 +173,16 @@ router.get("/products", async (req, res) => {
   const stockBatches = await Batch.find({ agencyId: agency(req), productId: { $in: ids }, quantityOnHand: { $gt: 0 } }).sort({ expiryDate: 1 }).select("productId batchNumber expiryDate quantityOnHand mrpPaise sellPricePaise purchaseUnitCostPaise").lean(); const stockByProduct = new Map(); for (const b of stockBatches) { const key = String(b.productId); stockByProduct.set(key, [...(stockByProduct.get(key) || []), b]); }
   result.data = result.data.map(p => ({ ...p, ...(prices.get(String(p._id)) || {}), eligibleBatches: batchesByProduct.get(String(p._id)) || [], stockBatches: stockByProduct.get(String(p._id)) || [], availableQuantity: byId.get(String(p._id)) || 0, lowStock: (byId.get(String(p._id)) || 0) <= p.reorderLevel }));
   res.json(result);
+});
+router.get("/products/by-barcode", async (req, res) => {
+  const barcode = cleanText(req.query.code);
+  if (!barcode || barcode.length > 100) throw fail(400, "INVALID_BARCODE", "Enter a valid product barcode.");
+  const matches = await Product.find({ agencyId: agency(req), barcode, isActive: true }).limit(2).lean();
+  if (!matches.length) throw fail(404, "BARCODE_NOT_FOUND", "No active product matches this barcode. Add the barcode to the product or choose it manually.");
+  if (matches.length > 1) throw fail(409, "BARCODE_AMBIGUOUS", "More than one product uses this barcode. Correct the duplicate barcode before scanning.");
+  const product = matches[0];
+  const eligibleBatches = await Batch.find({ agencyId: agency(req), productId: product._id, expiryDate: { $gt: new Date() }, quantityOnHand: { $gt: 0 } }).sort({ expiryDate: 1 }).select("productId batchNumber expiryDate quantityOnHand mrpPaise sellPricePaise purchaseUnitCostPaise").lean();
+  res.json({ data: { ...product, eligibleBatches, availableQuantity: eligibleBatches.reduce((sum, batch) => sum + batch.quantityOnHand, 0) } });
 });
 router.get("/products/:id", async (req, res) => {
   if (!validObjectId(req.params.id)) throw fail(400, "INVALID_ID", "Product id is invalid.");
@@ -180,6 +197,11 @@ router.patch("/products/:id", async (req, res) => {
   const unset = {};
   if (req.body.stripSize === null || (req.body.type !== undefined && !["tablet", "capsule"].includes(req.body.type))) { delete update.stripSize; unset.stripSize = 1; }
   if (update.name !== undefined) { update.name = cleanText(update.name); update.searchName = update.name.toLowerCase(); }
+  if (update.barcode !== undefined) {
+    update.barcode = cleanText(update.barcode);
+    if (update.barcode && await Product.exists({ agencyId: agency(req), _id: { $ne: req.params.id }, barcode: update.barcode })) throw fail(409, "BARCODE_EXISTS", "Another product already uses this barcode in this agency.");
+    if (!update.barcode) { delete update.barcode; unset.barcode = 1; }
+  }
   if (update.reorderLevel !== undefined && (!Number.isInteger(Number(update.reorderLevel)) || Number(update.reorderLevel) < 0)) throw fail(400, "INVALID_REORDER_LEVEL", "Reorder level must be a non-negative whole number.");
   const changes = { ...(Object.keys(update).length ? { $set: update } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) };
   const data = await Product.findOneAndUpdate({ _id: req.params.id, agencyId: agency(req) }, changes, { returnDocument: "after", runValidators: true });
