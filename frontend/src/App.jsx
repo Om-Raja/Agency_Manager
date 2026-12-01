@@ -363,7 +363,7 @@ function Page({ page, data, setPage, openModal, openConsumption, selectedProduct
   if (page === "dashboard") {
     const summary=data.dashboard||{};
     return <><div className="cards">
-      <Metric label="Active products" countValue={summary.activeProducts||0} note="In your catalog"/><Metric label="Units in stock" countValue={summary.unitsInStock||0} note="Unexpired inventory"/><Metric label="Customers" countValue={summary.customers||0} note="Active accounts"/><Metric label="Customer balance" countValue={summary.balancePaise||0} formatCount={value=>money(value)} note="Outstanding on bills"/>
+      <Metric label="Active products" countValue={summary.activeProducts||0} note="In your catalog"/><Metric label="Current stock cost" countValue={summary.inventoryCostPaise||0} formatCount={value=>money(value)} note="Cost value of unexpired stock"/><Metric label="Customers" countValue={summary.customers||0} note="Active accounts"/><Metric label="Customer balance" countValue={summary.balancePaise||0} formatCount={value=>money(value)} note="Outstanding on bills"/>
     </div><ExpiryPanel notify={notify} token={token}/><Section title="Recent bills"><button className="btn secondary" onClick={() => setPage("bills")}>View all bills</button></Section><BillTable rows={summary.recentBills||[]}/><Section title="Consumption-based order suggestions"><button className="btn secondary" onClick={() => setPage("orderbook")}>Open order book</button></Section><ProductTable rows={summary.lowStockProducts||[]} onOpen={openConsumption}/></>;
   }
   if (page === "products") return <ProductsPage data={data} loadListPage={loadListPage} loading={loadingCollection === "products"} openModal={openModal} openConsumption={openConsumption} reload={reload}/>;

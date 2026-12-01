@@ -128,16 +128,17 @@ router.use(authenticate);
 router.get("/auth/me", async (req, res) => res.json({ data: { user: req.user, agency: await Agency.findById(agency(req)).lean() } }));
 router.get("/dashboard/summary", async (req, res) => {
   const agencyId = agency(req), now = new Date();
-  const [products, customers, balances, recentBills] = await Promise.all([
+  const [products, customers, balances, recentBills, stockValue] = await Promise.all([
     Product.find({ agencyId, isActive: true }).select("name reorderLevel isActive").sort({ name: 1 }).lean(),
     Customer.countDocuments({ agencyId, isActive: true }),
     Bill.aggregate([{ $match: { agencyId, status: { $in: liveBillStatuses } } }, { $group: { _id: null, balancePaise: { $sum: "$balancePaise" } } }]),
     Bill.find({ agencyId }).sort({ issuedAt: -1 }).limit(8).lean(),
+    Batch.aggregate([{ $match: { agencyId, expiryDate: { $gt: now }, quantityOnHand: { $gt: 0 } } }, { $group: { _id: null, inventoryCostPaise: { $sum: { $multiply: ["$quantityOnHand", "$purchaseUnitCostPaise"] } } } }]),
   ]);
   const stockRows = await Batch.aggregate([{ $match: { agencyId, productId: { $in: products.map(p => p._id) }, expiryDate: { $gt: now } } }, { $group: { _id: "$productId", quantity: { $sum: "$quantityOnHand" } } }]);
   const stockByProduct = new Map(stockRows.map(row => [String(row._id), row.quantity]));
   const productsWithStock = products.map(product => ({ ...product, availableQuantity: stockByProduct.get(String(product._id)) || 0 }));
-  res.json({ data: { activeProducts: products.length, unitsInStock: productsWithStock.reduce((sum, p) => sum + p.availableQuantity, 0), customers, balancePaise: balances[0]?.balancePaise || 0, recentBills: recentBills.map(presentBill), lowStockProducts: productsWithStock.filter(p => p.availableQuantity <= p.reorderLevel).slice(0, 8) } });
+  res.json({ data: { activeProducts: products.length, inventoryCostPaise: stockValue[0]?.inventoryCostPaise || 0, customers, balancePaise: balances[0]?.balancePaise || 0, recentBills: recentBills.map(presentBill), lowStockProducts: productsWithStock.filter(p => p.availableQuantity <= p.reorderLevel).slice(0, 8) } });
 });
 router.post("/auth/logout", async (req, res) => { await revokeSession(req); res.status(204).end(); });
 
