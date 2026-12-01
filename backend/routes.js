@@ -1,6 +1,6 @@
 import { Router } from "express";
 import mongoose from "mongoose";
-import { Agency, Bill, Batch, Consumption, Customer, Dealer, PasswordReset, Payment, Product, Purchase, Session, StockMovement, User } from "./models.js";
+import { Agency, Bill, Batch, Consumption, Customer, Dealer, PasswordReset, Payment, Product, Purchase, Session, StockMovement, User, productTypes } from "./models.js";
 import { authenticate, createSession, hashPassword, isStrongPassword, revokeSession, verifyPassword } from "./auth.js";
 import { createHash, randomBytes } from "node:crypto";
 
@@ -126,6 +126,17 @@ router.post("/auth/login", async (req, res) => {
 
 router.use(authenticate);
 router.get("/auth/me", async (req, res) => res.json({ data: { user: req.user, agency: await Agency.findById(agency(req)).lean() } }));
+router.get("/product-types", async (req, res) => { const current = await Agency.findById(agency(req)).select("customProductTypes").lean(); res.json({ data: [...new Set([...productTypes, ...(current?.customProductTypes || [])])] }); });
+router.post("/product-types", async (req, res) => {
+  const label = cleanText(req.body.name);
+  const value = label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (!value || value.length > 60) throw fail(400, "INVALID_PRODUCT_TYPE", "Enter a product type using letters or numbers (up to 60 characters).");
+  const existing = await Agency.findById(agency(req)).select("customProductTypes").lean();
+  const allTypes = [...new Set([...productTypes, ...(existing?.customProductTypes || [])])];
+  if (allTypes.includes(value)) return res.json({ data: { value, productTypes: allTypes } });
+  const updated = await Agency.findByIdAndUpdate(agency(req), { $addToSet: { customProductTypes: value } }, { returnDocument: "after" }).select("customProductTypes").lean();
+  res.status(201).json({ data: { value, productTypes: [...new Set([...productTypes, ...(updated?.customProductTypes || [])])] } });
+});
 router.get("/dashboard/summary", async (req, res) => {
   const agencyId = agency(req), now = new Date();
   const [products, customers, balances, recentBills, stockValue] = await Promise.all([
