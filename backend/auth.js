@@ -41,7 +41,7 @@ export async function authenticate(req, res, next) {
     const session = await Session.findOne({ tokenHash: digest(raw), expiresAt: { $gt: new Date() } });
     if (!session) return res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Session is invalid or expired." } });
     await Session.updateOne({ _id: session._id }, { $set: { expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 3) } });
-    const user = await User.findOne({ _id: session.userId, isActive: true }).select("_id agencyId name email role");
+    const user = await User.findOne({ _id: session.userId, isActive: true }).select("_id agencyId name email role isGuest");
     if (!user) return res.status(401).json({ error: { code: "UNAUTHENTICATED", message: "Account is inactive." } });
     req.user = user;
     req.session = session;

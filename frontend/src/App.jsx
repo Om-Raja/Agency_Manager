@@ -94,6 +94,12 @@ function Auth({ onLogin, notify, installReady, onInstall }) {
   const [passwordVisible, setPasswordVisible] = useState(false);
   const signup = mode === "signup";
   const hasPassword = mode === "signup" || mode === "reset";
+  async function continueAsGuest() {
+    setBusy(true);
+    try { const result = await send("/auth/guest", null, {}); onLogin(result.accessToken); }
+    catch (error) { notify(error.message, "error"); }
+    finally { setBusy(false); }
+  }
   function changeMode(next) { setMode(next); setPassword(""); setPasswordVisible(false); }
   async function submit(event) {
     event.preventDefault(); setBusy(true);
@@ -124,6 +130,7 @@ function Auth({ onLogin, notify, installReady, onInstall }) {
     {mode !== "reset" && <Field label="Email" name="email" type="email" autoComplete="email" required />}
     {mode !== "forgot" && <><label className="field">Password<span className="auth-password-control"><input id="auth-password" className="input" name="password" type={passwordVisible?"text":"password"} minLength={hasPassword ? 8 : undefined} maxLength={hasPassword ? 200 : undefined} autoComplete={hasPassword ? "new-password" : "current-password"} value={password} onChange={event => setPassword(event.target.value)} required/><button className="password-toggle" type="button" aria-label={passwordVisible?"Hide password":"Show password"} aria-pressed={passwordVisible} aria-controls="auth-password" onClick={()=>setPasswordVisible(value=>!value)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{passwordVisible?<><path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.9 5.2A11.7 11.7 0 0 1 12 5c5.2 0 8.7 4.1 10 7-.4 1-1.1 2.1-2 3.1"/><path d="M6.2 6.2C3.9 7.6 2.5 9.8 2 12c1.3 2.9 4.8 7 10 7 1.2 0 2.4-.2 3.4-.7"/></>:<><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>}</svg></button></span></label>{hasPassword&&<ul className="password-checklist" aria-live="polite">{passwordChecks(password).map(check=><li key={check.label} className={check.met?"met":""}><span aria-hidden="true">{check.met?"✓":"○"}</span>{check.label}</li>)}</ul>}</>}
     <button className="btn" disabled={busy}>{busy ? "Please wait…" : signup ? "Create account" : mode === "forgot" ? "Send reset link" : mode === "reset" ? "Set new password" : "Sign in"}</button>
+    {mode === "login" && <><button className="btn secondary guest-button" type="button" disabled={busy} onClick={continueAsGuest}>Continue as guest</button><small className="guest-note">Explore with sample data. Guest workspaces allow up to 5 new records of each type.</small></>}
     {installReady&&<button className="btn secondary install-app-button" type="button" onClick={onInstall}>Install Agency Manager</button>}
     {mode === "login"&&<button className="auth-toggle forgot-password-link" type="button" onClick={()=>changeMode("forgot")}>Forgot password?</button>}
     {mode !== "reset"&&<button className="auth-toggle" type="button" onClick={() => changeMode(signup ? "login" : "signup")}>{signup ? "Already have an account? Sign in" : "New to Agency Manager? Create an account"}</button>}
@@ -345,7 +352,7 @@ export default function App() {
         <button type="button" className="mobile-menu-toggle" aria-label={mobileMenuOpen?"Close navigation menu":"Open navigation menu"} aria-expanded={mobileMenuOpen} onClick={()=>setMobileMenuOpen(value=>!value)}><span/><span/><span/></button><div className="brand">Agency<span>Manager</span></div><div className="nav-label">Workspace</div>
         {navItems.map(([key, icon, label]) => <button key={key} className={`nav ${page === key ? "active" : ""}`} onClick={() => {setPage(key);setMobileMenuOpen(false);}}><i><NavIcon name={icon}/></i>{label}</button>)}
         <button className="theme-toggle" onClick={() => setTheme(value => value === "light" ? "dark" : "light")} aria-label={`Switch to ${theme === "light" ? "dark" : "light"} mode`}><span className="theme-icon">{theme === "light" ? "☾" : "☀"}</span><span>{theme === "light" ? "Dark mode" : "Light mode"}</span><span className="theme-switch" aria-hidden="true"><i/></span></button>
-        <div className="sidebar-foot">{esc(data.me?.user?.name || "Agency owner")}<br/><span>{esc(data.me?.agency?.name || "")}</span><br/><button onClick={async () => { try { await request("/auth/logout", token, { method: "POST" }); } finally { logout(); } }}>Sign out</button></div>
+        <div className="sidebar-foot">{esc(data.me?.user?.isGuest ? "Guest workspace" : data.me?.user?.name || "Agency owner")}<br/><span>{esc(data.me?.agency?.name || "")}</span><br/><button onClick={async () => { try { await request("/auth/logout", token, { method: "POST" }); } finally { logout(); } }}>Sign out</button></div>
       </aside>
       <section className="main">
         {page !== "product-consumption"&&<header className="top"><div><div className="eyebrow">{esc(data.me?.agency?.name || "Your agency")}</div><h1>{title}</h1></div><div className="top-actions">{installPrompt&&<button className="btn secondary install-app-button" type="button" onClick={installApp}>Install app</button>}<div className="date">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</div></div></header>}

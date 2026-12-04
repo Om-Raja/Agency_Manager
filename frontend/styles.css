@@ -183,3 +183,5 @@ html,body,#app,.main,.page-content,.sidebar{scrollbar-width:none;-ms-overflow-st
 
 /* Product type and scanner controls */
 .product-picker-label{display:flex;align-items:center;justify-content:space-between;gap:10px}.product-picker-label>span{font-size:13px;font-weight:600}.product-picker-scan{padding:8px 11px;min-height:36px;white-space:nowrap}.product-type-create{padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-soft,#f6f8f6)}.product-type-create .barcode-input-row{flex-wrap:wrap}.product-type-create .barcode-input-row .input{flex:1 1 180px;min-width:0}.product-type-create .barcode-input-row .btn{flex:0 0 auto}.directory-actions>.btn{white-space:nowrap}@media(max-width:560px){.directory-actions>.btn{flex:1 1 calc(50% - 8px)}.product-type-create .barcode-input-row .btn{flex:1 1 auto}}
+
+.auth-card .guest-button{margin-top:4px}.guest-note{display:block;margin-top:-8px;margin-bottom:10px;color:var(--muted);font-size:12px;line-height:1.5;text-align:center}

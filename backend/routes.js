@@ -21,6 +21,17 @@ const responseList = async (Model, filter, req, sort = { createdAt: -1 }) => {
   const [data, total] = await Promise.all([Model.find(filter).sort(sort).skip(skip).limit(limit).lean(), Model.countDocuments(filter)]);
   return { data, pagination: { page: Math.floor(skip / limit) + 1, limit, total, pages: Math.ceil(total / limit) } };
 };
+const guestSeedCounts = { products: 3, customers: 2, dealers: 1, bills: 1, purchases: 1, consumption: 0 };
+async function guestLimits(req) {
+  const agencyId = agency(req);
+  const counts = await Promise.all([Product, Customer, Dealer, Bill, Purchase, Consumption].map((Model, index) => Model.countDocuments({ agencyId }).then(value => Math.max(0, value - Object.values(guestSeedCounts)[index]))));
+  return Object.fromEntries(Object.keys(guestSeedCounts).map((key, index) => [key, { used: counts[index], max: 5, remaining: Math.max(0, 5 - counts[index]) }]));
+}
+async function enforceGuestLimit(req, kind, amount = 1) {
+  if (!req.user.isGuest) return;
+  const limits = await guestLimits(req);
+  if (!limits[kind] || limits[kind].used + amount > limits[kind].max) throw fail(403, "GUEST_LIMIT_REACHED", `Guest accounts can create up to 5 ${kind} entries. Create an account to continue.`);
+}
 const validObjectId = id => mongoose.isValidObjectId(id);
 const liveBillStatuses = ["success", "posted"];
 const displayBillStatus = status => status === "posted" ? "success" : status === "void" ? "cancelled" : status;
@@ -124,8 +135,38 @@ router.post("/auth/login", async (req, res) => {
   res.json({ data: { accessToken, tokenType: "Bearer", user: { id: user._id, name: user.name, email, role: user.role }, agency: a } });
 });
 
+router.post("/auth/guest", async (req, res) => {
+  const created = await runTransaction(async session => {
+    const [a] = await Agency.create([{ name: "Demo Agency" }], { session });
+    const suffix = randomBytes(18).toString("hex");
+    const [u] = await User.create([{ agencyId: a._id, name: "Guest user", email: `guest-${suffix}@guest.invalid`, passwordHash: `guest:${suffix}`, role: "owner", isGuest: true }], { session });
+    const products = await Product.create([
+        { agencyId: a._id, name: "Paracetamol 500 mg", searchName: "paracetamol 500 mg", brand: "MediCare", composition: "Paracetamol", type: "tablet", stripSize: 10, reorderLevel: 20 },
+        { agencyId: a._id, name: "Vitamin C Syrup", searchName: "vitamin c syrup", brand: "Wellness", composition: "Ascorbic acid", type: "syrup", size: "100 ml", reorderLevel: 5 },
+        { agencyId: a._id, name: "Antiseptic Cream", searchName: "antiseptic cream", brand: "CarePlus", composition: "Antiseptic", type: "tube", size: "25 g", reorderLevel: 5 },
+      ], { session });
+    const customers = await Customer.create([
+        { agencyId: a._id, name: "Ananya Medical Store", searchName: "ananya medical store", phone: "9876543210", address: "12 MG Road" },
+        { agencyId: a._id, name: "City Health Pharmacy", searchName: "city health pharmacy", phone: "9876501234", address: "4 Station Road" },
+      ], { session });
+    const dealers = await Dealer.create([{ agencyId: a._id, name: "Northstar Distributors", searchName: "northstar distributors", contactPerson: "Ravi Kumar", phone: "9812345670", address: "Bengaluru" }], { session });
+    const expiryDate = new Date(); expiryDate.setFullYear(expiryDate.getFullYear() + 2);
+    const [batch1, batch2, batch3] = await Batch.create([
+      { agencyId: a._id, productId: products[0]._id, batchNumber: "DEMO-PAR-01", expiryDate, purchaseUnitCostPaise: 120, mrpPaise: 200, sellPricePaise: 180, quantityOnHand: 240 },
+      { agencyId: a._id, productId: products[1]._id, batchNumber: "DEMO-VIT-01", expiryDate, purchaseUnitCostPaise: 4500, mrpPaise: 6500, sellPricePaise: 6000, quantityOnHand: 35 },
+      { agencyId: a._id, productId: products[2]._id, batchNumber: "DEMO-ANT-01", expiryDate, purchaseUnitCostPaise: 3000, mrpPaise: 5000, sellPricePaise: 4600, quantityOnHand: 18 },
+    ], { session });
+    const issuedAt = new Date(); issuedAt.setDate(issuedAt.getDate() - 2);
+    await Bill.create([{ agencyId: a._id, documentNumber: 1, customerId: customers[0]._id, customerSnapshot: { name: customers[0].name, phone: customers[0].phone, address: customers[0].address }, status: "success", items: [{ productId: products[0]._id, batchId: batch1._id, name: products[0].name, sizeLabel: "10/strip", batchNumber: batch1.batchNumber, expiryDate, quantity: 2, unitPricePaise: 180, unitCostPaise: 120, mrpPaise: 200, lineTotalPaise: 360 }], subtotalPaise: 360, discountPaise: 0, taxPaise: 0, totalPaise: 360, paidPaise: 360, balancePaise: 0, issuedAt }], { session });
+    await Purchase.create([{ agencyId: a._id, documentNumber: 1, dealerId: dealers[0]._id, dealerSnapshot: { name: dealers[0].name, phone: dealers[0].phone, address: dealers[0].address }, supplierInvoiceNumber: "DEMO-INV-01", status: "posted", items: [{ productId: products[1]._id, batchId: batch2._id, name: products[1].name, batchNumber: batch2.batchNumber, expiryDate, quantity: 35, unitPricePaise: 4500, unitCostPaise: 4500, mrpPaise: 6500, lineTotalPaise: 157500 }], subtotalPaise: 157500, discountPaise: 0, taxPaise: 0, totalPaise: 157500, paidPaise: 157500, balancePaise: 0, issuedAt }], { session });
+    return { agency: a, user: u };
+  });
+  const accessToken = await createSession(created.user._id);
+  res.status(201).json({ data: { accessToken, tokenType: "Bearer", user: { id: created.user._id, name: created.user.name, role: "owner", isGuest: true }, agency: { id: created.agency._id, name: created.agency.name } } });
+});
+
 router.use(authenticate);
-router.get("/auth/me", async (req, res) => res.json({ data: { user: req.user, agency: await Agency.findById(agency(req)).lean() } }));
+router.get("/auth/me", async (req, res) => res.json({ data: { user: req.user, agency: await Agency.findById(agency(req)).lean(), guestLimits: req.user.isGuest ? await guestLimits(req) : null } }));
 router.get("/product-types", async (req, res) => { const current = await Agency.findById(agency(req)).select("customProductTypes").lean(); res.json({ data: [...new Set([...productTypes, ...(current?.customProductTypes || [])])] }); });
 router.post("/product-types", async (req, res) => {
   const label = cleanText(req.body.name);
@@ -157,6 +198,7 @@ router.post("/auth/logout", async (req, res) => { await revokeSession(req); res.
 router.post("/products/bulk", async (req, res) => {
   const products = req.body.products;
   if (!Array.isArray(products) || !products.length || products.length > 100) throw fail(400, "INVALID_PRODUCTS", "Provide between 1 and 100 products.");
+  await enforceGuestLimit(req, "products", products.length);
   const docs = products.map((p, i) => {
     const name = cleanText(p.name); if (!name) throw fail(400, "INVALID_PRODUCT", `Product ${i + 1} requires a name.`);
     return { agencyId: agency(req), name, searchName: name.toLowerCase(), brand: cleanText(p.brand), composition: cleanText(p.composition), type: p.type || "other", size: cleanText(p.size), stripSize: ["tablet", "capsule"].includes(p.type) && p.stripSize ? Number(p.stripSize) : undefined, barcode: cleanText(p.barcode) || undefined, reorderLevel: Math.max(0, Number(p.reorderLevel) || 0) };
@@ -265,6 +307,7 @@ router.get("/products/:id/reports/sales", async (req, res) => {
 
 // Customers and dealers
 router.post("/customers", async (req, res) => {
+  await enforceGuestLimit(req, "customers");
   const name = cleanText(req.body.name); if (!name) throw fail(400, "INVALID_CUSTOMER", "Customer name is required.");
   const data = await Customer.create({ agencyId: agency(req), name, searchName: name.toLowerCase(), address: cleanText(req.body.address), phone: cleanText(req.body.phone), alternatePhone: cleanText(req.body.alternatePhone), email: cleanText(req.body.email), whatsapp: cleanText(req.body.whatsapp) }); res.status(201).json({ data });
 });
@@ -295,6 +338,7 @@ router.get("/customers/:id/summary", async (req, res) => {
 });
 router.get("/customers/:id/payments", async (req, res) => { const customer = await Customer.exists({ _id: req.params.id, agencyId: agency(req) }); if (!customer) throw fail(404, "NOT_FOUND", "Customer was not found."); res.json(await responseList(Payment, { agencyId: agency(req), customerId: req.params.id }, req, { occurredAt: -1 })); });
 router.post("/dealers", async (req, res) => {
+  await enforceGuestLimit(req, "dealers");
   const name = cleanText(req.body.name); if (!name) throw fail(400, "INVALID_DEALER", "Dealer name is required.");
   const searchName = name.toLowerCase();
   const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -329,6 +373,7 @@ router.patch("/dealers/:id", async (req, res) => {
 
 // Purchases receive stock atomically with the purchase record.
 router.post("/purchases", async (req, res) => {
+  await enforceGuestLimit(req, "purchases");
   const items = req.body.items; if (!Array.isArray(items) || !items.length) throw fail(400, "INVALID_ITEMS", "At least one purchase line is required.");
   if (!validObjectId(req.body.dealerId)) throw fail(400, "INVALID_DEALER", "Select a saved dealer for this purchase.");
   const purchasedAt = req.body.purchasedAt ? parseDate(req.body.purchasedAt) : new Date();
@@ -421,6 +466,7 @@ router.post("/purchases/bulk-void", async (req, res) => {
 
 // Sales consume earliest-expiring eligible stock first. Posted documents are immutable; corrections use voiding.
 router.post("/bills", async (req, res) => {
+  await enforceGuestLimit(req, "bills");
   if (!Array.isArray(req.body.items) || !req.body.items.length) throw fail(400, "INVALID_ITEMS", "At least one bill line is required.");
   const selectedBatches = req.body.items.filter(line => line.batchId).map(line => `${line.productId}:${line.batchId}`); if (new Set(selectedBatches).size !== selectedBatches.length) throw fail(400, "DUPLICATE_BATCH", "A product batch can appear only once on a bill.");
   const bill = await runTransaction(async session => {
@@ -509,6 +555,7 @@ router.post("/bills/:id/payments", async (req, res) => {
 });
 
 router.post("/consumptions", async (req, res) => {
+  await enforceGuestLimit(req, "consumption");
   const quantity = positiveInt(req.body.quantity, "Quantity");
   const result = await runTransaction(async session => {
     const product = req.body.productId ? await Product.findOne({ _id: req.body.productId, agencyId: agency(req), isActive: true }).session(session) : null;
