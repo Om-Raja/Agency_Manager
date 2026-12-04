@@ -136,31 +136,29 @@ router.post("/auth/login", async (req, res) => {
 });
 
 router.post("/auth/guest", async (req, res) => {
-  const created = await runTransaction(async session => {
-    const [a] = await Agency.create([{ name: "Demo Agency" }], { session });
+  const a = await Agency.create({ name: "Demo Agency" });
     const suffix = randomBytes(18).toString("hex");
-    const [u] = await User.create([{ agencyId: a._id, name: "Guest user", email: `guest-${suffix}@guest.invalid`, passwordHash: `guest:${suffix}`, role: "owner", isGuest: true }], { session });
+    const u = await User.create({ agencyId: a._id, name: "Guest user", email: `guest-${suffix}@guest.invalid`, passwordHash: `guest:${suffix}`, role: "owner", isGuest: true });
     const products = await Product.create([
         { agencyId: a._id, name: "Paracetamol 500 mg", searchName: "paracetamol 500 mg", brand: "MediCare", composition: "Paracetamol", type: "tablet", stripSize: 10, reorderLevel: 20 },
         { agencyId: a._id, name: "Vitamin C Syrup", searchName: "vitamin c syrup", brand: "Wellness", composition: "Ascorbic acid", type: "syrup", size: "100 ml", reorderLevel: 5 },
         { agencyId: a._id, name: "Antiseptic Cream", searchName: "antiseptic cream", brand: "CarePlus", composition: "Antiseptic", type: "tube", size: "25 g", reorderLevel: 5 },
-      ], { session });
+      ]);
     const customers = await Customer.create([
         { agencyId: a._id, name: "Ananya Medical Store", searchName: "ananya medical store", phone: "9876543210", address: "12 MG Road" },
         { agencyId: a._id, name: "City Health Pharmacy", searchName: "city health pharmacy", phone: "9876501234", address: "4 Station Road" },
-      ], { session });
-    const dealers = await Dealer.create([{ agencyId: a._id, name: "Northstar Distributors", searchName: "northstar distributors", contactPerson: "Ravi Kumar", phone: "9812345670", address: "Bengaluru" }], { session });
+      ]);
+    const dealers = await Dealer.create([{ agencyId: a._id, name: "Northstar Distributors", searchName: "northstar distributors", contactPerson: "Ravi Kumar", phone: "9812345670", address: "Bengaluru" }]);
     const expiryDate = new Date(); expiryDate.setFullYear(expiryDate.getFullYear() + 2);
     const [batch1, batch2, batch3] = await Batch.create([
       { agencyId: a._id, productId: products[0]._id, batchNumber: "DEMO-PAR-01", expiryDate, purchaseUnitCostPaise: 120, mrpPaise: 200, sellPricePaise: 180, quantityOnHand: 240 },
       { agencyId: a._id, productId: products[1]._id, batchNumber: "DEMO-VIT-01", expiryDate, purchaseUnitCostPaise: 4500, mrpPaise: 6500, sellPricePaise: 6000, quantityOnHand: 35 },
       { agencyId: a._id, productId: products[2]._id, batchNumber: "DEMO-ANT-01", expiryDate, purchaseUnitCostPaise: 3000, mrpPaise: 5000, sellPricePaise: 4600, quantityOnHand: 18 },
-    ], { session });
+    ]);
     const issuedAt = new Date(); issuedAt.setDate(issuedAt.getDate() - 2);
-    await Bill.create([{ agencyId: a._id, documentNumber: 1, customerId: customers[0]._id, customerSnapshot: { name: customers[0].name, phone: customers[0].phone, address: customers[0].address }, status: "success", items: [{ productId: products[0]._id, batchId: batch1._id, name: products[0].name, sizeLabel: "10/strip", batchNumber: batch1.batchNumber, expiryDate, quantity: 2, unitPricePaise: 180, unitCostPaise: 120, mrpPaise: 200, lineTotalPaise: 360 }], subtotalPaise: 360, discountPaise: 0, taxPaise: 0, totalPaise: 360, paidPaise: 360, balancePaise: 0, issuedAt }], { session });
-    await Purchase.create([{ agencyId: a._id, documentNumber: 1, dealerId: dealers[0]._id, dealerSnapshot: { name: dealers[0].name, phone: dealers[0].phone, address: dealers[0].address }, supplierInvoiceNumber: "DEMO-INV-01", status: "posted", items: [{ productId: products[1]._id, batchId: batch2._id, name: products[1].name, batchNumber: batch2.batchNumber, expiryDate, quantity: 35, unitPricePaise: 4500, unitCostPaise: 4500, mrpPaise: 6500, lineTotalPaise: 157500 }], subtotalPaise: 157500, discountPaise: 0, taxPaise: 0, totalPaise: 157500, paidPaise: 157500, balancePaise: 0, issuedAt }], { session });
-    return { agency: a, user: u };
-  });
+    await Bill.create([{ agencyId: a._id, documentNumber: 1, customerId: customers[0]._id, customerSnapshot: { name: customers[0].name, phone: customers[0].phone, address: customers[0].address }, status: "success", items: [{ productId: products[0]._id, batchId: batch1._id, name: products[0].name, sizeLabel: "10/strip", batchNumber: batch1.batchNumber, expiryDate, quantity: 2, unitPricePaise: 180, unitCostPaise: 120, mrpPaise: 200, lineTotalPaise: 360 }], subtotalPaise: 360, discountPaise: 0, taxPaise: 0, totalPaise: 360, paidPaise: 360, balancePaise: 0, issuedAt }]);
+    await Purchase.create([{ agencyId: a._id, documentNumber: 1, dealerId: dealers[0]._id, dealerSnapshot: { name: dealers[0].name, phone: dealers[0].phone, address: dealers[0].address }, supplierInvoiceNumber: "DEMO-INV-01", status: "posted", items: [{ productId: products[1]._id, batchId: batch2._id, name: products[1].name, batchNumber: batch2.batchNumber, expiryDate, quantity: 35, unitPricePaise: 4500, unitCostPaise: 4500, mrpPaise: 6500, lineTotalPaise: 157500 }], subtotalPaise: 157500, discountPaise: 0, taxPaise: 0, totalPaise: 157500, paidPaise: 157500, balancePaise: 0, issuedAt }]);
+  const created = { agency: a, user: u };
   const accessToken = await createSession(created.user._id);
   res.status(201).json({ data: { accessToken, tokenType: "Bearer", user: { id: created.user._id, name: created.user.name, role: "owner", isGuest: true }, agency: { id: created.agency._id, name: created.agency.name } } });
 });
